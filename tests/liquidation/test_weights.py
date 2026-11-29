@@ -1,5 +1,6 @@
 """Tests for the neutral FactorWeights container (no defaults, no normalization)."""
 
+import dataclasses
 import inspect
 import math
 
@@ -85,6 +86,30 @@ class TestFactorWeights:
         weights = FactorWeights.from_mapping(data)
         data[FactorName.RISK] = 99.0
         assert weights[FactorName.RISK] == pytest.approx(0.1)
+
+    def test_direct_constructor_runs_validation(self):
+        with pytest.raises(LiquidationValidationError):
+            FactorWeights(_weights={FactorName.TAX: -5})  # type: ignore[arg-type]
+        with pytest.raises(LiquidationValidationError):
+            FactorWeights(_weights={})  # type: ignore[arg-type]
+        with pytest.raises(LiquidationValidationError):
+            FactorWeights(_weights={name: 0.0 for name in FactorName})  # type: ignore[arg-type]
+
+    def test_direct_constructor_accepts_valid_and_is_read_only(self):
+        weights = FactorWeights(_weights=_valid())  # type: ignore[arg-type]
+        assert weights.total == pytest.approx(0.6)
+        with pytest.raises(TypeError):
+            weights.as_mapping()[FactorName.RISK] = 5.0  # type: ignore[index]
+
+    def test_dataclasses_replace_runs_validation(self):
+        weights = FactorWeights.from_mapping(_valid())
+        with pytest.raises(LiquidationValidationError):
+            dataclasses.replace(weights, _weights={FactorName.TAX: -5})  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("bad", [None, [], [(FactorName.TAX, 1.0)], 1.0, "weights"])
+    def test_rejects_non_mapping(self, bad):
+        with pytest.raises(LiquidationValidationError):
+            FactorWeights.from_mapping(bad)  # type: ignore[arg-type]
 
     def test_no_default_values_in_from_mapping_signature(self):
         params = inspect.signature(FactorWeights.from_mapping).parameters

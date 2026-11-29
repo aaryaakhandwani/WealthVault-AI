@@ -14,7 +14,11 @@ This document describes the technical foundations added for Phase 2 that do **no
 
 `prepare_factors` uses only the existing Phase 1 `compute_derived_metrics` and `min_max_normalize`. It applies no signs, weights, thresholds, or unit conversions. The caller decides which assets form the normalization set. An empty input returns an empty table; what an empty portfolio should produce is part of DEC-I01 and is not decided here.
 
-`FactorWeights` rejects missing or extra factors, non-real, boolean, non-finite and negative values, and a zero or non-finite total. It supplies no default weights, no regime tables, no sum-to-one requirement, and no rescaling.
+`FactorWeights` rejects missing or extra factors, non-real, boolean, non-finite and negative values, and a zero or non-finite total. It supplies no default weights, no regime tables, no sum-to-one requirement, and no rescaling. Validation runs on every construction path, including the direct constructor. The non-negative rule is a technical convention that assumes factor signs are applied elsewhere (DEC-A01); it must be revisited if that decision encodes sign in the weights.
+
+**DEC-J01 caveat.** The raw and normalized RISK, TAX and OPPORTUNITY_COST columns in a `FactorTable` are provisional. They carry the unresolved drawdown sign, tax-rate unit and horizon unit conventions through unchanged from Phase 1. When DEC-J01 is decided these columns can change meaning, and the min-max result is recomputed from a different composite rather than inverted or rescaled.
+
+**Known limitations.** `FactorWeights` is not hashable, and `copy.deepcopy` does not work on `PolicyRegistry`, `FactorWeights` or `AssetFactors` because they hold read-only mapping views. These objects are intended for in-process use and are not designed to cross cache or process boundaries yet.
 
 `clip_symmetric` and `check_contribution_reconciliation` have no default `limit` or `tolerance`. Callers must pass them.
 
@@ -51,4 +55,4 @@ All 11 decisions remain **PENDING**. Nothing in this change resolves, defaults, 
 
 ## Smallest next step
 
-Obtain Finance and Product sign-off on DEC-A01 (factor signs) and DEC-B01 (weight normalization). Those two unblock the SellScore formula, which is the first domain component that can be built on top of `prepare_factors` and `FactorWeights`.
+Obtain Finance and Product sign-off on DEC-A01 (factor signs) and DEC-B01 (weight normalization). These are the first two inputs the SellScore formula needs, but they are not sufficient on their own. Urgency-adjusted weights also need DEC-B02, and RISK, TAX and OPPORTUNITY_COST are only valid scoring inputs once DEC-J01 fixes the drawdown, tax-rate and horizon conventions. DEC-A01 and DEC-B01 are the suggested starting point because they define the formula's shape; the SellScore component can be built on top of `prepare_factors` and `FactorWeights` only after all four are resolved.

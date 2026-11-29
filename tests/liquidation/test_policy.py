@@ -1,6 +1,7 @@
 """Tests for the unresolved-policy boundary (Phase 2 foundations, no policy values)."""
 
 import inspect
+import pickle
 
 import pytest
 
@@ -80,6 +81,14 @@ class TestPolicyNotConfiguredError:
         assert isinstance(err, NotImplementedError)
         assert err.decision_id == "DEC-A01"
         assert "DEC-A01" in str(err)
+
+    def test_pickle_round_trip_preserves_decision_id_and_topic(self):
+        err = PolicyNotConfiguredError("DEC-B02", "Urgency weight adjustment")
+        clone = pickle.loads(pickle.dumps(err))
+        assert isinstance(clone, PolicyNotConfiguredError)
+        assert clone.decision_id == "DEC-B02"
+        assert clone.topic == "Urgency weight adjustment"
+        assert str(clone) == str(err)
 
 
 class TestPolicyRegistry:

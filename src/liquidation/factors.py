@@ -76,6 +76,13 @@ def prepare_factors(assets: Sequence[PortfolioAsset]) -> FactorTable:
     Phase 1 semantics (missing -> 0.5, equal values -> 0.5, single asset -> 0.5).
     An empty input returns an empty table.
 
+    Caveat (DEC-J01): raw and normalized RISK, TAX and OPPORTUNITY_COST values are
+    provisional. They pass the unresolved drawdown sign, tax-rate unit and horizon
+    unit conventions through unchanged from Phase 1. Once DEC-J01 is decided, these
+    columns may change meaning (the min-max result is recomputed from a different
+    composite, not merely inverted or rescaled), so do not treat them as final
+    scoring inputs before then.
+
     Raises:
         LiquidationValidationError: If any element is not a ``PortfolioAsset`` or an
             ``asset_id`` is duplicated.

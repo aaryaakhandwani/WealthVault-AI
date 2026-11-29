@@ -30,8 +30,13 @@ class PolicyNotConfiguredError(PendingDecisionLogicError):
 
     def __init__(self, decision_id: str, topic: str = "") -> None:
         self.decision_id = decision_id
+        self.topic = topic
         topic_part = f" ({topic})" if topic else ""
         super().__init__(
             f"Policy for {decision_id}{topic_part} is unresolved and pending sign-off; "
             f"no default is assumed. Configure it explicitly before use."
         )
+
+    def __reduce__(self):
+        # Preserve decision_id/topic across pickle and copy round-trips.
+        return (type(self), (self.decision_id, self.topic))
