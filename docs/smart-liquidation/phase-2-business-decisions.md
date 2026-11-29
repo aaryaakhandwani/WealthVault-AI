@@ -9,9 +9,15 @@
 
 ## Executive Summary
 
-Phase 1 established validated input schemas, pure derived calculations, min-max normalization, and error handling. However, Phase 2 scoring and execution cannot be implemented safely without resolving **10 core architectural and mathematical ambiguities** in the primary specification.
+Phase 1 established validated input schemas, pure derived calculations, min-max normalization, and error handling. However, Phase 2 scoring and execution cannot be implemented safely without resolving **11 core architectural and mathematical ambiguities** (DEC-A01, B01, B02, C01, D01, E01, F01, G01, H01, I01, J01) in the primary specification.
 
 This register formally documents each ambiguity, its technical and financial implications, possible interpretations, and the concrete question submitted to the Finance and Product teams for binding sign-off. **No mathematical formula or policy will be assumed or hardcoded prior to explicit approval.**
+
+### Legend: Status Vocabulary
+
+- **Approved invariant:** A rule that is explicitly confirmed by the specification text, the Phase 1 implementation, or a named stakeholder sign-off. Only approved invariants are binding.
+- **Proposed (not approved):** Every "Interpretation", "Architectural Solution", "Recommended", "Proposed", and "Recommend" item in this register is a candidate option for stakeholder review. None of these items is an approved rule, and none may be hardcoded as a production default.
+- **Status at this commit:** None of the 11 decisions is approved. All 11 are PENDING sign-off.
 
 ---
 
@@ -95,14 +101,14 @@ This register formally documents each ambiguity, its technical and financial imp
   Section 9 defines:
   $$\text{If } TU \le 7: w_L \mathrel{+}= 0.10, \quad w_E \mathrel{-}= 0.05$$
   $$\text{Then re-normalize all weights to sum to 1: } w_k = \frac{w_k}{\sum w}$$
-  In `RISK_OFF`, $w_E$ is already $0.05$. Applying $w_E \mathrel{-}= 0.05$ drives $w_E$ to **$0.00$**, completely eliminating expected return from consideration during urgent risk-off liquidations.
-- **Why It Matters:** Zeroing out $w_E$ means two assets with identical risk/liquidity but drastically different expected returns (e.g. 2% vs 25%) will receive identical return consideration.
-- **Possible Interpretations:**
-  - *Interpretation A:* Allow $w_E = 0.00$ in high-urgency `RISK_OFF` (liquidity and risk dominate completely).
+  In `RISK_OFF`, $w_E$ is already $0.05$. Applying $w_E \mathrel{-}= 0.05$ drives $w_E$ to **$0.00$**, which removes the direct adjusted-return term $-(w_E \times \text{AdjReturn}_{\text{norm}})$ from the score during urgent risk-off liquidations.
+- **Why It Matters:** Setting $w_E = 0.00$ removes only the direct adjusted-return component. It does not remove all return sensitivity. Expected return still enters the score through the opportunity-cost term $\pm (w_{OC} \times OC_{\text{norm}})$, because $OC = \mu \times V$ (`calculate_opportunity_cost` in `src/liquidation/calculations.py`) and $w_{OC}$ stays at $0.15$ in `RISK_OFF` (before re-normalization). Two assets with identical risk and liquidity but different expected returns (e.g. 2% vs 25%) can therefore still receive different scores, and because $OC$ also scales with $V$, the size of the position affects that difference. Removing all return sensitivity would additionally require $w_{OC} = 0$ or a change to the OC definition. That is a separate policy question, and the sign of the OC term is itself pending under DEC-A01.
+- **Possible Interpretations (all proposed, none approved):**
+  - *Interpretation A:* Allow $w_E = 0.00$ in high-urgency `RISK_OFF` (the direct AdjReturn term is dropped; liquidity and risk dominate, and return influence remains only through the OC term).
   - *Interpretation B:* Impose a floor on $w_E$ (e.g. $\min w_E = 0.02$).
   - *Interpretation C:* Urgency adjustment applies as a multiplicative tilt rather than additive increments.
 - **Consequences:** Needs confirmation so test expectations for $TU \le 7$ in `RISK_OFF` are deterministic.
-- **Recommended Clarification Question:** "Is driving the expected return weight $w_E$ to exactly 0.00 in high-urgency `RISK_OFF` ($TU \le 7$) intended behavior, or should a non-zero floor be enforced?"
+- **Recommended Clarification Question (proposed for approval):** "Is eliminating only the direct adjusted-return term (driving $w_E$ to exactly 0.00 in high-urgency `RISK_OFF`, $TU \le 7$) intended behavior? Is the residual return sensitivity through the opportunity-cost term ($OC = \mu \times V$, $w_{OC} = 0.15$) acceptable, or should return influence be removed entirely? Should a non-zero floor on $w_E$ be enforced?"
 - **Approval Status:** PENDING FINANCE SIGN-OFF
 
 ---
@@ -148,7 +154,7 @@ This register formally documents each ambiguity, its technical and financial imp
 - **Possible Interpretations:**
   - *Interpretation A (Protect Illiquid Real Estate):* Adopt Option A (`RealEstateStrategyPolicy.PROTECT_ILLIQUID`). Real estate has low liquidity on short horizons ($TU \le 7$); illiquid property is protected with a negative score penalty $\Delta = -0.05 \times (1 - L_{\text{norm}})$.
   - *Interpretation B (Big-Ticket Liquidation):* Adopt Option B (`RealEstateStrategyPolicy.BIG_TICKET_LIQUIDATION`). Real estate is prioritized to satisfy large cash requirements in a single trade via $\Delta = +0.05 \times (1 - L_{\text{norm}})$.
-  - *Interpretation C (Configurable Policy — Recommended Architecture):* Establish an explicit `RealEstateStrategyPolicy` enum (`PROTECT_ILLIQUID`, `BIG_TICKET_LIQUIDATION`, `NEUTRAL`), passed via portfolio mandate configuration, with no production default hardcoded until Product confirms.
+  - *Interpretation C (Configurable Policy: Proposed Architecture, Not Approved):* Establish an explicit `RealEstateStrategyPolicy` enum (`PROTECT_ILLIQUID`, `BIG_TICKET_LIQUIDATION`, `NEUTRAL`), passed via portfolio mandate configuration, with no production default hardcoded until Product confirms.
 - **Consequences:** Adopting Option B without an operational real estate disposition desk would recommend liquidating illiquid property within days. Adopting Option A prevents large single-ticket real estate sales even when appropriate for high-net-worth real estate mandates.
 - **Architectural Solution:** The `IntelligenceAdjustmentService` accepts a `RealEstateStrategyPolicy` configuration parameter. It does not hardcode Option A as an approved default, ensuring the engine remains neutral until Product signs off.
 - **Recommended Clarification Question:** "Which real estate liquidation policy should be established as the mandate default (`PROTECT_ILLIQUID` / Option A vs. `BIG_TICKET_LIQUIDATION` / Option B), or should it remain mandate-configurable?"
@@ -171,10 +177,18 @@ This register formally documents each ambiguity, its technical and financial imp
   2. `SingleScore` omits $w_P \times LP_{\text{norm}}$ and $w_{OC} \times OC_{\text{norm}}$, making `SingleCost` numerically non-comparable to `MultiCost`.
   3. $\delta = 0.05$ is compared directly against dimensionally incompatible score aggregates.
 - **Why It Matters:** Recommending a single-asset override based on an inverted, truncated formula can liquidate an illiquid, low-return asset and cancel a well-diversified multi-asset liquidation plan.
-- **Possible Interpretations:**
-  - *Interpretation A:* `SingleScore` should use identical factor terms and directionality as `AdjSellScore`, choosing $i^* = \operatorname{argmax}_i \text{AdjSellScore}_i$, and overriding when $\text{AdjSellScore}_{i^*} > \text{MultiScore} - \delta$.
+- **Possible Interpretations (all proposed, none approved):**
+  - *Interpretation A (proposed score-based form):* `SingleScore` uses identical factor terms and directionality as `AdjSellScore`, choosing $i^* = \operatorname{argmax}_i \text{AdjSellScore}_i$ among assets with $V_i \ge R$. For a higher-is-better score convention, the single-asset plan overrides only when its score exceeds the multi-asset score by more than $\delta$:
+    $$\text{Override if } \text{SingleScore}_{i^*} > \text{MultiScore} + \delta, \quad \text{MultiScore} = \sum_i \frac{\text{SellAmount}_i}{R} \times \text{AdjSellScore}_i$$
+    This preserves the specification's intent that the improvement must exceed $\delta$ (the specification's cost form is $\text{SingleCost} + \delta < \text{MultiCost}$).
+    *Worked example* ($\delta = 0.05$, $\text{MultiScore} = 0.62$, override threshold $= 0.62 + 0.05 = 0.67$):
+    - $\text{SingleScore} = 0.60$: $0.60 > 0.67$ is false, so no override (the single plan scores worse than the multi-asset plan).
+    - $\text{SingleScore} = 0.70$: $0.70 > 0.67$ is true, so override (the improvement of $0.08$ exceeds $\delta$).
+    - *Incorrect form to avoid:* $\text{SingleScore}_{i^*} > \text{MultiScore} - \delta$ reverses the margin. With $\text{SingleScore} = 0.60$ and $\text{MultiScore} = 0.62$ it evaluates $0.60 > 0.57$ as true and would select the worse-scoring single-asset plan.
+    - Accepting a worse-scoring single-asset plan (e.g. to prefer execution simplicity) would require a separate explicit policy decision and is not proposed here.
   - *Interpretation B:* The specification's "Cost" terminology implies that higher cost is bad, so $\operatorname{argmin}$ was intended for a cost-minimization function, but the factor signs in Section 17 were copy-pasted without inversion.
-- **Recommended Clarification Question:** "Should single-asset optimization select the asset maximizing `AdjSellScore` (highest liquidation score) among assets with $V_i \ge R$, and evaluate override via comparable score weighted averages?"
+  - **Still pending QUANT sign-off:** the final override rule, the score-versus-cost direction, the $\operatorname{argmax}$ versus $\operatorname{argmin}$ choice, and whether $\delta = 0.05$ is comparable on the chosen score scale.
+- **Recommended Clarification Question (proposed for approval):** "Should single-asset optimization select the asset maximizing `AdjSellScore` among assets with $V_i \ge R$, and override the multi-asset plan only when $\text{SingleScore}_{i^*} > \text{MultiScore} + \delta$, where $\text{MultiScore} = \sum_i (\text{SellAmount}_i / R) \times \text{AdjSellScore}_i$? Please also confirm the score-versus-cost direction and that $\delta$ is comparable on this scale."
 - **Approval Status:** PENDING QUANT SIGN-OFF
 
 ---
@@ -213,7 +227,7 @@ This register formally documents each ambiguity, its technical and financial imp
     - *Post-allocation:* Zero out $\text{SellAmount}_i$ after allocation (which would cause immediate shortfall)?
 - **Why It Matters:** Filtering churn-blocked assets *after* multi-asset allocation creates artificial cash shortfalls and corrupts proportional redistribution. Filtering them *before* allocation ensures the allocation loop solves for $R$ over genuinely tradable assets.
 - **Possible Interpretations:**
-  - *Interpretation A (Upfront Eligibility Filter — Recommended):* Assets with holding period $< 14$ days or last sell $< 7$ days are excluded in Section 10 ($SA_i = 0$), so they never consume allocation quotas.
+  - *Interpretation A (Upfront Eligibility Filter: Proposed, Not Approved):* Assets with holding period $< 14$ days or last sell $< 7$ days are excluded in Section 10 ($SA_i = 0$), so they never consume allocation quotas.
   - *Interpretation B (Post-Allocation Filter):* Zero out amounts post-allocation as written in Section 18 ("before final SellAmount is confirmed").
 - **Recommended Clarification Question:** "Should churn controls (`MinHoldingPeriod < 14d`, `CooldownAfterSell < 7d`) filter assets upfront in Section 10 eligibility so that the allocation engine plans over available assets, or apply as a post-allocation override?"
 - **Approval Status:** PENDING RISK & COMPLIANCE SIGN-OFF
@@ -228,13 +242,17 @@ This register formally documents each ambiguity, its technical and financial imp
   $$\text{Confidence}_i = \max(0, \min(1, \text{raw\_conf}_i))$$
   The specification explicitly flags:
   > *(Exact formula can be refined later with ML; this version is a simple placeholder.)*
-  Problem: $\text{AdjReturn}_i$ is an annualized decimal return (e.g. $0.12$), $LP_i$ is a probability in $[0, 1]$ (e.g. $0.20$), and $\text{Risk}_i = 0.5 \sigma + 0.5 DD$ is a composite volatility metric (e.g. $0.25$). Calculating sample variance across 3 heterogeneous financial quantities with different dimensions has no statistical meaning.
-- **Why It Matters:** Variance of 3 values in $[0, 1]$ is bounded by $\le 0.25$, meaning $\text{raw\_conf}_i \ge 0.75$ always, making the confidence score clustered in $[0.75, 1.0]$ without discriminative power.
-- **Possible Interpretations:**
+  Problem: $\text{AdjReturn}_i$ is an annualized decimal return (e.g. $0.12$), $LP_i$ is a probability in $[0, 1]$ (e.g. $0.20$), and $\text{Risk}_i = 0.5 \sigma + 0.5 DD$ is a composite volatility metric (e.g. $0.25$). Calculating variance (sample or population, unspecified by the specification) across 3 heterogeneous financial quantities with different dimensions has no clear statistical meaning.
+- **Why It Matters:**
+  - The specification does not say whether $\operatorname{variance}$ is the sample variance (divide by $n - 1$) or the population variance (divide by $n$). This is an open sub-question that changes the result.
+  - Phase 1 does not constrain $\text{AdjReturn}_i$ or $\text{Risk}_i$ to $[0, 1]$. $\mu$ may be negative or greater than $1$, $\sigma \ge 0$ is unbounded above, and $DD$ is any finite real number (see `calculate_adjusted_return` and `calculate_risk` in `src/liquidation/calculations.py`, and `src/liquidation/schemas.py`). The literal formula on raw inputs therefore has no universal lower bound on $\text{raw\_conf}_i$ other than the $\max(0, \cdot)$ clamp to $0$.
+  - **Only if** all three inputs are known to lie in $[0, 1]$ (for example under Interpretation B with normalized factors), the maximum variance of 3 values is reached at $[0, 0, 1]$ (or $[0, 1, 1]$). For that case the population variance is at most $2/9$, so $\text{raw\_conf}_i \ge 7/9 \approx 0.778$, and the sample variance is at most $1/3$, so $\text{raw\_conf}_i \ge 2/3 \approx 0.667$ (below $0.75$).
+  - Under that range assumption the confidence score is clustered in the upper part of $[0, 1]$ (at least $2/3$ or $7/9$ depending on the variance definition), which limits its discriminative power. This concern is conditional on the range assumption and does not apply to unconstrained raw inputs.
+- **Possible Interpretations (all proposed, none approved):**
   - *Interpretation A:* Implement the literal formula as a documented baseline placeholder until ML replacement.
   - *Interpretation B:* Compute variance over *normalized* factors ($\text{AdjReturn}_{\text{norm}}, LP_{\text{norm}}, \text{Risk}_{\text{norm}}$).
   - *Interpretation C:* Replace with data completeness / signal dispersion metric.
-- **Recommended Clarification Question:** "Should the Phase 2 baseline confidence score compute variance over normalized metrics $\operatorname{variance}(\text{AdjReturn}_{\text{norm}}, LP_{\text{norm}}, \text{Risk}_{\text{norm}})$, or does the quantitative research team have an updated confidence formulation?"
+- **Recommended Clarification Question (proposed for approval):** "Should the Phase 2 baseline confidence score compute variance over normalized metrics $\operatorname{variance}(\text{AdjReturn}_{\text{norm}}, LP_{\text{norm}}, \text{Risk}_{\text{norm}})$, or does the quantitative research team have an updated confidence formulation? Is the variance a sample variance (divide by $n - 1$) or a population variance (divide by $n$)?"
 - **Approval Status:** PENDING QUANT RESEARCH SIGN-OFF
 
 ---
@@ -284,13 +302,13 @@ This register formally documents each ambiguity, its technical and financial imp
 |---|---|---|---|---|
 | **DEC-A01** | SellScore Factor Signs | Head of Quantitative Research | **PENDING** | **YES — Direct Blocker for Scoring** |
 | **DEC-B01** | Regime Weight Sum (RISK_OFF) | Quant Finance Team | **PENDING** | **YES — Blocker for Weight Config** |
-| **DEC-B02** | Urgency Weight Zero Floor | Quant Finance Team | **PENDING** | Minor (Can support floor configuration) |
+| **DEC-B02** | Urgency Weight Zero Floor / Residual Return Sensitivity (OC term) | Quant Finance Team | **PENDING** | Minor (Proposed, not approved: floor configuration) |
 | **DEC-C01** | Intelligence Layer Interaction | Product Lead | **PENDING** | Moderate (Affects scoring overlay) |
-| **DEC-D01** | Real Estate Option A vs B | Wealth Product Lead | **PENDING** | Moderate (Recommend Option A default) |
+| **DEC-D01** | Real Estate Option A vs B | Wealth Product Lead | **PENDING** | Moderate (Proposed, not approved: configurable policy, no production default until Product signs off) |
 | **DEC-E01** | Single-Asset Formula Consistency | Quant Finance Team | **PENDING** | **YES — Blocker for Override Logic** |
 | **DEC-F01** | Allocation Shortfall & Safety Caps | Risk Management | **PENDING** | **YES — Blocker for Allocation** |
-| **DEC-G01** | Stability / Churn Ordering | Compliance & Operations | **PENDING** | Moderate (Recommend upfront filter) |
-| **DEC-H01** | Confidence Score Definition | Data Science / ML Team | **PENDING** | Minor (Can use normalized placeholder) |
+| **DEC-G01** | Stability / Churn Ordering | Compliance & Operations | **PENDING** | Moderate (Proposed, not approved: upfront filter) |
+| **DEC-H01** | Confidence Score Definition | Data Science / ML Team | **PENDING** | Minor (Proposed, not approved: normalized-factor placeholder) |
 | **DEC-I01** | Output Schema & HOLD Semantics | Frontend & API Gateway Lead | **PENDING** | Moderate (Affects response DTO) |
 | **DEC-J01** | Upstream Decimal Units | Data Engineering | **PENDING** | **YES — Blocker for Engine Inputs** |
 
