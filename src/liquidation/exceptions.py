@@ -19,3 +19,19 @@ class NoEligibleAssetsError(LiquidationError):
 
 class PendingDecisionLogicError(LiquidationError, NotImplementedError):
     """Raised when invoking Phase 2 decision logic pending product sign-off."""
+
+
+class PolicyNotConfiguredError(PendingDecisionLogicError):
+    """Raised when a required Phase 2 policy has not been supplied by the caller.
+
+    Attributes:
+        decision_id: Identifier of the unresolved decision (for example ``DEC-A01``).
+    """
+
+    def __init__(self, decision_id: str, topic: str = "") -> None:
+        self.decision_id = decision_id
+        topic_part = f" ({topic})" if topic else ""
+        super().__init__(
+            f"Policy for {decision_id}{topic_part} is unresolved and pending sign-off; "
+            f"no default is assumed. Configure it explicitly before use."
+        )
