@@ -18,7 +18,7 @@ This document describes the technical foundations added for Phase 2 that do **no
 
 **DEC-J01 caveat.** The raw and normalized RISK, TAX and OPPORTUNITY_COST columns in a `FactorTable` are provisional. They carry the unresolved drawdown sign, tax-rate unit and horizon unit conventions through unchanged from Phase 1. When DEC-J01 is decided these columns can change meaning, and the min-max result is recomputed from a different composite rather than inverted or rescaled.
 
-**Known limitations.** `FactorWeights` is not hashable, and `copy.deepcopy` does not work on `PolicyRegistry`, `FactorWeights` or `AssetFactors` because they hold read-only mapping views. These objects are intended for in-process use and are not designed to cross cache or process boundaries yet.
+**Copy, pickle, equality and hashing.** `FactorWeights`, `AssetFactors`, `FactorTable` and `PolicyRegistry` support `copy.copy`, `copy.deepcopy` and `pickle`. Each is rebuilt through its constructor, so reconstructed objects are validated again and stay immutable. Equality is by value. `FactorWeights`, `AssetFactors` and `FactorTable` hash from their contents, so equal objects hash equally and can be used in sets and as dict keys. `PolicyRegistry` also hashes from its contents, so `hash()` raises `TypeError` if a supplied policy object is unhashable; the registry itself never mutates. Pickling a `PolicyRegistry` needs picklable policy objects. Pickle is for in-process or trusted use only, because unpickling runs code.
 
 `clip_symmetric` and `check_contribution_reconciliation` have no default `limit` or `tolerance`. Callers must pass them.
 

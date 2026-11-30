@@ -1,8 +1,10 @@
 """Tests for the neutral FactorWeights container (no defaults, no normalization)."""
 
+import copy
 import dataclasses
 import inspect
 import math
+import pickle
 
 import pytest
 
@@ -116,3 +118,67 @@ class TestFactorWeights:
         assert all(p.default is inspect.Parameter.empty for p in params.values())
         with pytest.raises(TypeError):
             FactorWeights.from_mapping()  # type: ignore[call-arg]
+
+
+class TestFactorWeightsCopyEqualityHash:
+    def test_copy_deepcopy_pickle_round_trip(self):
+        weights = FactorWeights.from_mapping(_valid(**{}) | {FactorName.TAX: 0.4})
+        for clone in (
+            copy.copy(weights),
+            copy.deepcopy(weights),
+            pickle.loads(pickle.dumps(weights)),
+        ):
+            assert clone == weights
+            assert hash(clone) == hash(weights)
+            assert isinstance(clone, FactorWeights)
+            assert clone.as_mapping() == weights.as_mapping()
+
+    def test_deepcopy_is_independent_and_still_read_only(self):
+        weights = FactorWeights.from_mapping(_valid())
+        clone = copy.deepcopy(weights)
+        assert clone is not weights
+        assert clone.as_mapping() is not weights.as_mapping()
+        with pytest.raises(TypeError):
+            clone.as_mapping()[FactorName.TAX] = 9.0  # type: ignore[index]
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            clone._weights = {}  # type: ignore[misc]
+
+    def test_copy_is_still_validated_on_reconstruction(self):
+        weights = FactorWeights.from_mapping(_valid())
+        cls, args = weights.__reduce__()
+        assert cls is FactorWeights
+        bad = dict(args[0])
+        bad[FactorName.TAX] = -1.0
+        with pytest.raises(LiquidationValidationError):
+            cls(bad)
+
+    def test_equality_is_by_value(self):
+        a = FactorWeights.from_mapping(_valid())
+        b = FactorWeights.from_mapping(_valid())
+        c = FactorWeights.from_mapping(_valid(**{}) | {FactorName.RISK: 0.2})
+        assert a == b
+        assert a != c
+        assert a != object()
+        assert a != _valid()
+
+    def test_hash_is_consistent_with_equality(self):
+        a = FactorWeights.from_mapping(_valid())
+        b = FactorWeights.from_mapping({name: 0.1 for name in reversed(list(FactorName))})
+        c = FactorWeights.from_mapping(_valid(**{}) | {FactorName.RISK: 0.2})
+        assert a == b
+        assert hash(a) == hash(b)
+        assert len({a, b, c}) == 2
+        assert {a: "x"}[b] == "x"
+
+    def test_negative_zero_and_zero_are_equal_with_equal_hash(self):
+        base = {name: 0.1 for name in FactorName}
+        pos = FactorWeights.from_mapping(base | {FactorName.TAX: 0.0})
+        neg = FactorWeights.from_mapping(base | {FactorName.TAX: -0.0})
+        assert pos == neg
+        assert hash(pos) == hash(neg)
+
+    def test_int_and_float_weights_hash_equally(self):
+        ints = FactorWeights.from_mapping({name: 1 for name in FactorName})
+        floats = FactorWeights.from_mapping({name: 1.0 for name in FactorName})
+        assert ints == floats
+        assert hash(ints) == hash(floats)
