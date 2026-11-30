@@ -30,22 +30,41 @@ from src.liquidation.exceptions import (
     NoEligibleAssetsError,
     NormalizationError,
     PendingDecisionLogicError,
+    PolicyNotConfiguredError,
+)
+from src.liquidation.factors import (
+    AssetFactors,
+    FactorName,
+    FactorTable,
+    prepare_factors,
 )
 from src.liquidation.normalization import (
     NEUTRAL_NORMALIZED_VALUE,
     min_max_normalize,
     min_max_normalize_mapping,
 )
+from src.liquidation.policy import DECISION_TOPICS, DecisionId, PolicyRegistry
 from src.liquidation.schemas import (
     LiquidationRequest,
     PortfolioAsset,
     RebalanceInfo,
 )
+from src.liquidation.scoring_utils import (
+    check_contribution_reconciliation,
+    clip_symmetric,
+)
+from src.liquidation.weights import FactorWeights
 
 __all__ = [
     "AssetClass",
+    "AssetFactors",
     "AssetType",
+    "DECISION_TOPICS",
+    "DecisionId",
     "DerivedAssetMetrics",
+    "FactorName",
+    "FactorTable",
+    "FactorWeights",
     "LiquidationError",
     "LiquidationRequest",
     "LiquidationValidationError",
@@ -54,6 +73,8 @@ __all__ = [
     "NoEligibleAssetsError",
     "NormalizationError",
     "PendingDecisionLogicError",
+    "PolicyNotConfiguredError",
+    "PolicyRegistry",
     "PortfolioAsset",
     "RebalanceInfo",
     "calculate_adjusted_return",
@@ -61,7 +82,10 @@ __all__ = [
     "calculate_opportunity_cost",
     "calculate_risk",
     "calculate_tax",
+    "check_contribution_reconciliation",
+    "clip_symmetric",
     "compute_derived_metrics",
     "min_max_normalize",
     "min_max_normalize_mapping",
+    "prepare_factors",
 ]
