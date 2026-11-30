@@ -152,6 +152,20 @@ class TestFactorWeightsCopyEqualityHash:
         with pytest.raises(LiquidationValidationError):
             cls(bad)
 
+    def test_unpickling_tampered_state_is_validated(self):
+        weights = FactorWeights.from_mapping(_valid())
+        cls, args = weights.__reduce__()
+        bad = dict(args[0])
+        bad[FactorName.TAX] = -1.0
+
+        class _Tampered:
+            def __reduce__(self):
+                return (cls, (bad,))
+
+        payload = pickle.dumps(_Tampered())
+        with pytest.raises(LiquidationValidationError):
+            pickle.loads(payload)
+
     def test_equality_is_by_value(self):
         a = FactorWeights.from_mapping(_valid())
         b = FactorWeights.from_mapping(_valid())
