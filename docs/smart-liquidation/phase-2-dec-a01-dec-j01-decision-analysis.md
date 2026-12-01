@@ -1,19 +1,16 @@
 # Smart Liquidation Engine — Phase 2 Policy Decision Analysis: DEC-A01 & DEC-J01
 
-> [!IMPORTANT]
-> **OWNER DECISION RECORDED (2026-12-01) — SCOPED RECORD ONLY; NO SCORING CODE IMPLEMENTED HERE.**
-> On **2026-12-01**, the **Project Owner** approved the recommended policies for `DEC-A01` and `DEC-J01` as recorded in this document (no Finance, Quantitative Research, or Data Engineering co-signature is claimed here).
-> - **`DEC-A01` (Project Owner Approved, 2026-12-01):** Interpretation A; higher `SellScore` means sell first; factor signs are `LIQUIDITY` `+`, `RISK` `+`, `TAX` `-`, `LOSS_PROBABILITY` `+`, `OPPORTUNITY_COST` `-`, `ADJUSTED_RETURN` `-`.
-> - **`DEC-J01` (Project Owner Approved, 2026-12-01):** Strict engine-boundary decimals — `max_drawdown` as non-negative magnitude `[0, 1]` with upstream negative feeds converted by Data Engineering ETL; `tax_rate` and `rebalance_threshold` in `[0, 1]` with percentage-point values rejected at the engine boundary; `expected_return` and `volatility` as annualized decimals on the same documented horizon across asset types.
-> - **Remaining Blockers & Scope:** Section 14 `alpha_i`-band numeric recalibration remains **PENDING**, and `DEC-B01` through `DEC-I01` remain **PENDING**. **No scoring code, schema change, or test change is implemented in this PR** because `DEC-B01`, `DEC-B02`, and the `alpha_i`-band recalibration remain blockers to Phase 2 scoring implementation.
+> [!CAUTION]
+> **NO POLICY IS APPROVED. BOTH `DEC-A01` AND `DEC-J01` ARE `PENDING`.**
+> This document is policy-decision preparation and analysis only. Neither `DEC-A01` nor `DEC-J01` (nor any of the other nine Phase 2 decisions `DEC-B01` through `DEC-I01`) is approved, altered, defaulted, or implemented here. All 11 decisions remain **PENDING** formal human stakeholder sign-off. Any recommended option or technical proposal described below is strictly a **proposal for stakeholder review** (user, Finance, Quantitative Research, and Data Engineering) — not a selected or approved policy. No mathematical formula, sign convention, unit conversion, or default policy value may be hardcoded in production code prior to explicit written approval and register update.
 
 ---
 
 ## Document Metadata & Source Baseline
 
 - **Target Decisions:** `DEC-A01` (SellScore directionality and factor contribution signs) and `DEC-J01` (Input convention standardization: drawdown, tax rate, horizon)
-- **Decision Status (as of 2026-12-01):** `DEC-A01` and `DEC-J01` have **Project Owner approval recorded on 2026-12-01** (scoped as defined below; Finance, Quant, and Data Engineering co-signatures are not recorded here). Section 14 `alpha_i`-band numeric recalibration and `DEC-B01` through `DEC-I01` remain **PENDING**.
-- **Base Repository Revision:** `origin/main` at commit `e2c9a77f21f36a56f347b5170d2e24385fdc4fcf` (includes merged PR #4, PR #5, PR #6, and PR #7; PR #8 on `fix/phase-2-foundations-hardening` is excluded and untouched)
+- **Decision Status:** **`DEC-A01`: `PENDING`** | **`DEC-J01`: `PENDING`** | **`DEC-B01`–`DEC-I01`: `PENDING`** (All 11 Phase 2 decisions await explicit human sign-off; no policy is approved.)
+- **Base Repository Revision:** `origin/main` at commit `00478c7f76b195b8c157fc271ccd7ec80b49046e` (includes merged PR #4, PR #5, PR #6, PR #7, PR #8, and PR #10)
 - **Primary Specification Inspected:** [`finance/liquidation engine _slight imporve (1).pdf`](<../../finance/liquidation engine _slight imporve (1).pdf>) (v1.0 Refined, pages 1–9)
 - **Repository Governance & Documentation Inspected:**
   - [Phase 1 Foundation (`phase-1.md`)](phase-1.md)
@@ -47,12 +44,11 @@ Every claim in this analysis is categorized using the following explicit labels:
 
 | Label | Meaning |
 |---|---|
-| **Source-Backed Fact** | Directly verified in the PDF specification, repository documentation, or `src/` / `tests/` code on `origin/main` (`e2c9a77`). |
-| **Owner-Approved Decision (2026-12-01)** | Policy choice explicitly approved by the Project Owner on `2026-12-01` and recorded here without altering repository code or claiming Finance/Quant/Data Engineering co-signature. |
-| **Grounded Option (Historical Candidate)** | An option or interpretation explicitly stated in `phase-2-business-decisions.md` or `phase-2-stakeholder-decision-review.md` as evaluated prior to decision. |
-| **Decision Framing (Analytical Structure)** | Reviewer-structured framing of sub-choices implied by unresolved questions in the register or PDF, retained as decision context. |
+| **Source-Backed Fact** | Directly verified in the PDF specification, repository documentation, or `src/` / `tests/` code on `origin/main` (`00478c7`). |
+| **Grounded Option (Proposed, Not Approved)** | An option, interpretation, or recommendation explicitly stated in `phase-2-business-decisions.md` or `phase-2-stakeholder-decision-review.md` for stakeholder review. None is approved. |
+| **Decision Framing (Proposal / Not Approved)** | Reviewer-structured framing or candidate recommendation across sub-choices implied by unresolved questions in the register or PDF, provided strictly for human review. |
 | **Analysis / Reviewer Observation** | Mathematical derivation, dependency trace, or inconsistency identified by inspecting the specification and code together. |
-| **Open Question / Unresolved Ambiguity** | A remaining gap, blocker (such as `alpha_i`-band numeric recalibration), or cross-team governance item not closed by the Project Owner decision alone. |
+| **Open Question / Unresolved Ambiguity** | A gap, contradiction, or missing operational parameter that requires human stakeholder resolution. |
 
 ---
 
@@ -60,20 +56,19 @@ Every claim in this analysis is categorized using the following explicit labels:
 
 `DEC-J01` and `DEC-A01` sit at the two boundaries of the policy-independent Phase 2 factor pipeline implemented in [`src/liquidation/factors.py`](../../src/liquidation/factors.py):
 
-1. **Upstream Input Boundary (`DEC-J01` — Project Owner Approved 2026-12-01):** At the `origin/main` baseline (`e2c9a77`), [`compute_derived_metrics`](../../src/liquidation/calculations.py) and [`prepare_factors`](../../src/liquidation/factors.py) pass Phase 1 inputs straight through without unit conversions or drawdown sign adjustments, leaving `RISK`, `TAX`, and `OPPORTUNITY_COST` in `FactorTable` provisional ([`phase-2-foundations.md`](phase-2-foundations.md)). Under the **Project Owner decision recorded on 2026-12-01**, `DEC-J01` locks strict engine-boundary decimal conventions (`max_drawdown` non-negative `[0, 1]` with negative upstream feeds converted by Data Engineering ETL; `tax_rate` and `rebalance_threshold` in `[0, 1]` with percentage-point inputs rejected at the engine boundary; `expected_return` and `volatility` as annualized decimals on the same documented horizon across asset types).
-2. **Downstream Scoring Boundary (`DEC-A01` — Project Owner Approved 2026-12-01):** Once `FactorTable` produces normalized `[0.0, 1.0]` columns and `FactorWeights` supplies non-negative weights, computing `BaseSellScore_i` requires a signed linear combination. Under the **Project Owner decision recorded on 2026-12-01**, `DEC-A01` selects **Interpretation A**, confirms that higher `SellScore` means **sell first**, and fixes factor signs as `LIQUIDITY` `+`, `RISK` `+`, `TAX` `-`, `LOSS_PROBABILITY` `+`, `OPPORTUNITY_COST` `-`, `ADJUSTED_RETURN` `-`.
+1. **Upstream Input Boundary (`DEC-J01` — `PENDING`):** [`compute_derived_metrics`](../../src/liquidation/calculations.py) and [`prepare_factors`](../../src/liquidation/factors.py) pass Phase 1 inputs straight through without unit conversions or drawdown sign adjustments. As documented in [`phase-2-foundations.md`](phase-2-foundations.md), the raw and normalized `RISK`, `TAX`, and `OPPORTUNITY_COST` columns in `FactorTable` are **provisional** and cannot be treated as valid scoring inputs until `DEC-J01` fixes `max_drawdown` sign/scale, `tax_rate` units, `rebalance_threshold` units, and `expected_return` / `volatility` horizon conventions.
+2. **Downstream Scoring Boundary (`DEC-A01` — `PENDING`):** Once `FactorTable` produces normalized `[0.0, 1.0]` columns and `FactorWeights` supplies non-negative weights, computing `BaseSellScore_i` requires a signed linear combination. Spec Sections 11 and 21A conflict with Spec Section 15.1 (`Tax_i_norm (asc)` tie-breaker) and Section 23 (`CORE PRINCIPLE`) on whether higher `Tax` and `Opportunity Cost` encourage or discourage selling.
 
-Per [`phase-2-foundations.md`](phase-2-foundations.md) ("Smallest next step"), resolving `DEC-A01` and `DEC-J01` is necessary for the `SellScore` component, but **not sufficient on its own**: **`DEC-B01`** (regime weight normalization), **`DEC-B02`** (urgency weight adjustment and `w_E = 0` interaction with `OC`), and **Section 14 `alpha_i`-band numeric recalibration** remain **PENDING** blockers. Accordingly, **no scoring code is implemented** in this PR.
+Per [`phase-2-foundations.md`](phase-2-foundations.md) ("Smallest next step"), resolving `DEC-A01` and `DEC-J01` is necessary for the `SellScore` component, but **not sufficient on its own**: `DEC-B01` (regime weight normalization) and `DEC-B02` (urgency weight adjustment and `w_E = 0` interaction with `OC`) — plus reconciling Section 14 `alpha_i` thresholds if `DEC-A01` Interpretation A is chosen — are also required before `SellScore` can be implemented. Accordingly, **no scoring code, schema tightening, or policy default is implemented in this PR**.
 
 ---
 
 ## 2. DEC-A01: SellScore Directionality and Factor Contribution Signs
 
-### 2.1 Source-Backed Facts & Baseline History
+### 2.1 Source-Backed Facts
 
-- **Recorded Owner Decision (2026-12-01):** **Project Owner Approved** — uses **Interpretation A**; higher `SellScore` means **sell first**; 6-factor signs are `LIQUIDITY` `+` (`+1`), `RISK` `+` (`+1`), `TAX` `-` (`-1`), `LOSS_PROBABILITY` `+` (`+1`), `OPPORTUNITY_COST` `-` (`-1`), `ADJUSTED_RETURN` `-` (`-1`). No Finance or Quantitative Research co-signature is recorded here.
-- **Historical Baseline Status (`origin/main` `e2c9a77`):** In [`phase-2-business-decisions.md`](phase-2-business-decisions.md) (lines 20, 64), [`phase-2-stakeholder-decision-review.md`](phase-2-stakeholder-decision-review.md) (lines 7, 119, 744), and [`phase-2-foundations.md`](phase-2-foundations.md) (lines 33, 37), `DEC-A01` was recorded as `PENDING` prior to this Project Owner decision; those baseline documents and `PolicyRegistry` on `main` are not modified in this PR.
-- **Blocker Status:** Matrix classification in [`phase-2-business-decisions.md`](phase-2-business-decisions.md) (line 303) was **`YES — Direct Blocker for Scoring`**. With the Project Owner's `DEC-A01` decision recorded, scoring implementation remains blocked until **`DEC-B01`**, **`DEC-B02`**, and **Section 14 `alpha_i`-band numeric recalibration** are resolved (`phase-2-foundations.md` line 58).
+- **Approval Status:** **`PENDING`**. Listed as unresolved in [`phase-2-business-decisions.md`](phase-2-business-decisions.md) (lines 20, 64), [`phase-2-stakeholder-decision-review.md`](phase-2-stakeholder-decision-review.md) (lines 7, 119, 744), and [`phase-2-foundations.md`](phase-2-foundations.md) (lines 33, 37).
+- **Blocker Status:** Matrix classification in [`phase-2-business-decisions.md`](phase-2-business-decisions.md) (line 303) is **`YES — Direct Blocker for Scoring`**. [`phase-2-foundations.md`](phase-2-foundations.md) (lines 37, 58) states it blocks the `SellScore` formula and factor contributions.
 - **Specification Text Directly Observed in [`finance/liquidation engine _slight imporve (1).pdf`](<../../finance/liquidation engine _slight imporve (1).pdf>):**
   - **Section 7 (Base Weights, p. 2):** Lists `w_L = 0.25 (Liquidity)`, `w_R = 0.20 (Risk)`, `w_T = 0.15 (Tax)`, `w_P = 0.15 (Loss probability)`, `w_OC = 0.15 (Opportunity cost)`, and `w_E = 0.10 (Adjusted return, negative in score)`. Only `w_E` carries the parenthetical `(negative in score)`.
   - **Section 11 (Core Sell Score, p. 3):** States `Higher SellScore_i -> more attractive to sell.` Displays six terms on separate lines: `( w_L × L_i_norm )`, `( w_R × Risk_i_norm )`, `( w_T × Tax_i_norm )`, `( w_P × LP_i_norm )`, `( w_OC × OC_i_norm )`, and `− ( w_E × AdjReturn_i_norm )`. Visually in the PDF, only the `AdjReturn_i_norm` term has an explicit minus sign while the `+` signs between the preceding five parenthesized terms are omitted in the PDF layout (`phase-2-business-decisions.md` line 47 transcribes those five terms as positive `+`).
@@ -90,111 +85,110 @@ Per [`phase-2-foundations.md`](phase-2-foundations.md) ("Smallest next step"), r
   - [`src/liquidation/factors.py`](../../src/liquidation/factors.py): `prepare_factors` min-max normalizes all 6 factors to `[0.0, 1.0]` with missing/constant/single values mapped to `0.5`, applying no signs or weights.
   - [`src/liquidation/weights.py`](../../src/liquidation/weights.py): `FactorWeights` rejects negative weights (`< 0.0`). Both the module docstring and [`phase-2-foundations.md`](phase-2-foundations.md) (line 17) state this assumes signs are applied elsewhere and **must be revisited if `DEC-A01` encodes signs inside weights**.
   - [`src/liquidation/policy.py`](../../src/liquidation/policy.py): `PolicyRegistry.require(DecisionId.DEC_A01)` raises `PolicyNotConfiguredError` unless explicitly supplied; no default exists.
-  - [`tests/liquidation/test_policy.py`](../../tests/liquidation/test_policy.py) (`TestNoDefaultsGuards`, lines 196–199) guards against exposing any attribute containing `DEFAULT`, `REGIME_WEIGHTS`, `SIGN`, or `THRESHOLD` on `src.liquidation`.
+  - [`tests/liquidation/test_policy.py`](../../tests/liquidation/test_policy.py) (`TestNoDefaultsGuards`) guards against exposing any attribute containing `DEFAULT`, `REGIME_WEIGHTS`, `SIGN`, or `THRESHOLD` on `src.liquidation`.
   - [`docs/smart-liquidation/phase-2-test-plan.md`](phase-2-test-plan.md): `test_sell_score_calculation_invariants` (line 43) is tagged **`Requires Approval (DEC-A01 signs)`**; `test_factor_contributions_sum_integrity` (line 52) and `test_explain_contribution_reconciliation` (line 92) require contribution sums to reconcile within `1e-9`.
 
-### 2.2 Owner-Selected Policy & Grounded Historical Options
+### 2.2 Grounded Stakeholder Options & Decision Framing (All Proposed, None Approved)
 
-#### Recorded Policy Choice (Project Owner Approved, 2026-12-01)
+#### Grounded Options Stated in Existing Documentation
 
-$$\text{SellScore}_i = + w_L L_{\text{norm}} + w_R \text{Risk}_{\text{norm}} + w_P LP_{\text{norm}} - w_T \text{Tax}_{\text{norm}} - w_{OC} OC_{\text{norm}} - w_E \text{AdjReturn}_{\text{norm}}$$
+From [`phase-2-business-decisions.md`](phase-2-business-decisions.md) (lines 53–58) and [`phase-2-stakeholder-decision-review.md`](phase-2-stakeholder-decision-review.md) (lines 127–134) — **all proposed, none approved**:
 
-- **Selected Option:** **Interpretation A** (Tax and Opportunity Cost penalize selling).
-- **Directionality:** Higher `SellScore_i` / `AdjSellScore_i` means **more attractive to sell / sell first**.
-- **Confirmed 6-Factor Sign Vector:** `LIQUIDITY` `+1` (`+`), `RISK` `+1` (`+`), `TAX` `-1` (`-`), `LOSS_PROBABILITY` `+1` (`+`), `OPPORTUNITY_COST` `-1` (`-`), `ADJUSTED_RETURN` `-1` (`-`).
-
-#### Grounded Candidate Options Evaluated (Historical Register Record)
-
-From [`phase-2-business-decisions.md`](phase-2-business-decisions.md) (lines 53–58) and [`phase-2-stakeholder-decision-review.md`](phase-2-stakeholder-decision-review.md) (lines 127–134):
-
-1. **Interpretation A — Tax & Opportunity Cost Penalize Selling (labeled "Economically Rational" in register; selected by Project Owner on 2026-12-01):**
+1. **Interpretation A — Tax & Opportunity Cost Penalize Selling (labeled "Economically Rational" in register; candidate recommendation for review, not approved):**
    $$\text{SellScore}_i = + w_L L_{\text{norm}} + w_R \text{Risk}_{\text{norm}} + w_P LP_{\text{norm}} - w_T \text{Tax}_{\text{norm}} - w_{OC} OC_{\text{norm}} - w_E \text{AdjReturn}_{\text{norm}}$$
+   - Higher `SellScore` means more attractive to sell / sell first; factor signs are `LIQUIDITY+`, `RISK+`, `TAX-`, `LOSS_PROBABILITY+`, `OPPORTUNITY_COST-`, `ADJUSTED_RETURN-`.
    - High realized-gain tax and high expected opportunity cost reduce `SellScore_i`, protecting those assets from liquidation.
-2. **Interpretation B — Section 11 Literal (not selected):**
+2. **Interpretation B — Section 11 Literal (proposed, not approved):**
    $$\text{SellScore}_i = + w_L L_{\text{norm}} + w_R \text{Risk}_{\text{norm}} + w_T \text{Tax}_{\text{norm}} + w_P LP_{\text{norm}} + w_{OC} OC_{\text{norm}} - w_E \text{AdjReturn}_{\text{norm}}$$
    - Matches Section 11 (as transcribed in the register) and Section 21A literally: higher `Tax_norm` and higher `OC_norm` increase `SellScore_i`, prioritizing high-tax and high-`mu * V` assets for sale.
-3. **Interpretation C — Inverted `SellScore` Minimization (not selected):**
+3. **Interpretation C — Inverted `SellScore` Minimization (proposed, not approved):**
    - `SellScore` is defined as retention desirability (higher = keep), so the engine minimizes `SellScore` when liquidating rather than maximizing it.
 
-#### Decision Framing & Mathematical Context (Retained Evidence)
+#### Decision Framing & Compatibility Reconciliation (Proposals / Questions for Stakeholder Review)
 
-The following analytical checks explain why Interpretation A requires explicit downstream follow-up on Section 14 `alpha_i` thresholds and Section 21A explanations:
+To ensure a sign-off produces an unambiguous engineering contract, stakeholders (User, Finance, and Head of Quantitative Research) should explicitly review and decide the following points (**none is pre-approved**):
 
-- **Framing A1 — Sign Vector Across All Six Factors (Resolved by Owner Decision):** Rather than confirming only `Tax_i_norm` and `OC_i_norm`, the Project Owner decision explicitly fixes all six signs: `LIQUIDITY` `+`, `RISK` `+`, `TAX` `-`, `LOSS_PROBABILITY` `+`, `OPPORTUNITY_COST` `-`, `ADJUSTED_RETURN` `-` (addressing `RQ-A01-1` in [`phase-2-stakeholder-decision-review.md`](phase-2-stakeholder-decision-review.md)).
-- **Framing A2 — Tax-Loss Harvesting Compatibility Check (Analysis):** Under Spec Section 5 / [`calculations.py`](../../src/liquidation/calculations.py) (`Tax_i = max(0, G_i) * T_i`), all assets with unrealized losses ($G_i \le 0$) receive `Tax_i = 0.0`. Under the selected Interpretation A (`- w_T * Tax_norm`), loss-making assets receive `-0.0` (unpenalized) while high-tax gain assets are penalized by `-w_T`. (Active tax-loss bonus differentiation among losses would require a separate future policy change to `Tax_i` itself.)
-- **Framing A3 — Alignment with Section 15.1 Tie-Breaker (Analysis):** Direct inspection of PDF Section 15.1 (p. 5) shows the sort tie-breaker is `Tax_i_norm (asc)` (preferring lower tax when `AdjSellScore` and `L_i_norm` tie), which is consistent with Interpretation A (`- w_T * Tax_norm`).
+- **Framing A1 — Sign Vector Across All Six Factors:** While the register's clarification question focuses on `Tax_i_norm` and `OC_i_norm`, `BaseSellScore` requires an explicit sign $s_k \in \{+1, -1\}$ for all six `FactorName` terms (`LIQUIDITY`, `RISK`, `TAX`, `LOSS_PROBABILITY`, `OPPORTUNITY_COST`, and `ADJUSTED_RETURN`), matching `RQ-A01-1` in [`phase-2-stakeholder-decision-review.md`](phase-2-stakeholder-decision-review.md). Under the candidate **Interpretation A proposal**, the full 6-factor sign vector is `LIQUIDITY+`, `RISK+`, `TAX-`, `LOSS_PROBABILITY+`, `OPPORTUNITY_COST-`, `ADJUSTED_RETURN-`, with higher `SellScore` meaning sell first.
+- **Framing A2 — Tax-Loss Harvesting Compatibility Check (Analysis):** The register question asks whether the desk intends a positive `Tax` sign *"for tax-loss harvesting / another objective"*. However, under Spec Section 5 / [`calculations.py`](../../src/liquidation/calculations.py) (`Tax_i = max(0, G_i) * T_i`), all assets with unrealized losses ($G_i \le 0$) receive `Tax_i = 0.0`, which maps to `Tax_i_norm = 0.0` whenever any asset in $S$ has positive tax.
+  - Under Interpretation B (`+ w_T * Tax_norm`), loss-making assets receive the *minimum* tax contribution (`0.0`), while assets with the *largest positive capital-gains tax* receive the *maximum* sell boost (`+w_T`) — the opposite of tax-loss harvesting.
+  - Under Interpretation A (`- w_T * Tax_norm`), loss-making assets receive `-0.0` (unpenalized) while high-tax gain assets are penalized by `-w_T`.
+  - If the desk wants active tax-loss *bonus* differentiation among loss-making assets (e.g., negative `Tax_i` for tax credits), Spec Section 5's `max(0, G_i)` rule itself would require a separate policy change, not just a sign flip in `DEC-A01`.
+- **Framing A3 — Reconciling Incompatible Spec Statements (Section 11/21A vs. Section 15.1 & Section 23, Analysis):**
+  - PDF Section 15.1 (p. 5) breaks ties by `Tax_i_norm (asc)` (preferring lower tax when `AdjSellScore` and `L_i_norm` tie), which aligns with Interpretation A (`- w_T * Tax_norm`) and conflicts with Section 11/21A's literal `+ w_T * Tax_i_norm`.
+  - PDF Section 23 (`CORE PRINCIPLE`, p. 9) writes `Decision = Future Potential (AdjReturn) - Risk - Liquidity cost - Tax impact ...` (a retention/hold-value perspective: `+AdjReturn`, `-Risk`, `-Liquidity cost`), whereas Section 11 is sell-oriented (`Higher SellScore_i -> more attractive to sell`, `+Liquidity`, `+Risk`, `-AdjReturn`).
+  - **Proposed Reconciliation for Review:** Adopt Interpretation A (`Higher SellScore -> sell first`, `LIQUIDITY+`, `RISK+`, `TAX-`, `LOSS_PROBABILITY+`, `OPPORTUNITY_COST-`, `ADJUSTED_RETURN-`), treating Section 11/21A's `+Tax` and `+OC` as sign errors relative to Section 15.1 and Section 23's cost-penalty principle. Alternatively, if Finance/Quant intentionally want Section 11 literal (`Interpretation B`), Section 15.1's tie-breaker and Section 23's wording would need to be amended or explicitly overridden.
 
 ### 2.3 Consequences
 
-| Dimension | Interpretation A (`-Tax`, `-OC`) | Interpretation B (`+Tax`, `+OC`, Sec 11/21A literal) | Interpretation C (Minimize `SellScore`) |
+| Dimension | Interpretation A (`-Tax`, `-OC`) *(Proposed, Not Approved)* | Interpretation B (`+Tax`, `+OC`, Sec 11/21A literal) *(Proposed, Not Approved)* | Interpretation C (Minimize `SellScore`) *(Proposed, Not Approved)* |
 |---|---|---|---|
 | **Tax Efficiency & Fiduciary Behavior** | **Source-backed (register):** Protects high-gain/high-tax assets; aligns with wealth management fiduciary standards and Section 15.1 `Tax_i_norm (asc)` tie-breaker *(analysis)*. | **Source-backed (register):** Severe tax inefficiency — liquidates highest-tax-liability assets before zero-tax assets, triggering unnecessary capital gains tax. | Depends on full sign convention of retention score; if signs match Sec 23 (`+AdjReturn, -Risk, -Liquidity cost, -Tax`), aligns with retention value. |
 | **Opportunity Cost (`OC = mu * V`) Behavior** | *(Analysis)* Protects large positions with high positive expected return (`mu * V`), while depreciating positions (`mu < 0`) receive `OC_norm = 0.0` (least protected). | *(Analysis)* Penalizes holding large, high-return positions by pushing them to the top of the sell queue. | Must be inverted consistently with all other factors. |
-| **Score Range & Section 14 `alpha_i` Band Reachability** | *(Analysis — pure arithmetic)* Under Sec 7 base weights (`NEUTRAL`, `TU > 7`), positive weights sum to `w_L + w_R + w_P = 0.60` and negative weights sum to `w_T + w_OC + w_E = 0.40`. Thus `BaseSellScore_i` lies strictly in **`[-0.40, +0.60]`**. Even with max `+0.15` intelligence overlay (`DEC-C01`), `AdjSellScore_i <= +0.75`. Under `RISK_OFF` normalized weights (`DEC-B01` Interpretation A: `w_L + w_R + w_P ≈ 0.6957`), `BaseSellScore_i <= +0.6957`. Hence the Section 14 `>= 0.70` (`alpha_i = 0.70`) band is **unreachable** from `BaseSellScore` alone in `NEUTRAL` (and in `RISK_OFF` without intelligence overlay). | *(Analysis — pure arithmetic)* Under Sec 7 base weights, positive weights sum to `0.90` and negative weight is `0.10`, so `BaseSellScore_i` lies in **`[-0.10, +0.90]`**, making the `[0.40, 0.70)` and `>= 0.70` bands in Section 14 readily reachable. | **Source-backed (register):** Requires inverting all Section 15.1 sort orders, plus *(analysis)* Section 14 `alpha_i` thresholds, Section 12 overlay signs, and Section 17 override comparisons. |
-| **Spec Consistency** | Contradicts literal text of Section 11 (as transcribed) and Section 21A (`+Tax`, `+OC`); aligns with Section 15.1 tie-breaker *(analysis)* and Section 23 concept. | Matches Section 11/21A; contradicts Section 23 (`- Tax impact`) and Section 15.1 `Tax_i_norm (asc)` *(analysis)*. | Contradicts Section 11's `"Higher SellScore_i -> more attractive to sell"`. |
+| **Score Range & Section 14 `alpha_i` Band Reachability** | *(Analysis — pure arithmetic)* Under Sec 7 base weights (`NEUTRAL`, `TU > 7`), positive weights sum to `w_L + w_R + w_P = 0.60` and negative weights sum to `w_T + w_OC + w_E = 0.40`. Thus `BaseSellScore_i` lies strictly in **`[-0.40, +0.60]`**. Even with max `+0.15` intelligence overlay (`DEC-C01`), `AdjSellScore_i <= +0.75`. Under `RISK_OFF` normalized weights (`DEC-B01` Interpretation A: `w_L + w_R + w_P ≈ 0.6957`), `BaseSellScore_i <= +0.6957`. Hence the Section 14 `>= 0.70` (`alpha_i = 0.70`) band is **unreachable** from `BaseSellScore` alone in `NEUTRAL` (and in `RISK_OFF` without intelligence overlay), requiring explicit **`alpha_i`-band numeric recalibration** or confirmation. | *(Analysis — pure arithmetic)* Under Sec 7 base weights, positive weights sum to `0.90` and negative weight is `0.10`, so `BaseSellScore_i` lies in **`[-0.10, +0.90]`**, making the `[0.40, 0.70)` and `>= 0.70` bands in Section 14 readily reachable. | **Source-backed (register):** Requires inverting all Section 15.1 sort orders, plus *(analysis)* Section 14 `alpha_i` thresholds, Section 12 overlay signs, and Section 17 override comparisons. |
+| **Spec Consistency** | Contradicts literal text of Section 11 (as transcribed) and Section 21A (`+Tax`, `+OC`); aligns with Section 15.1 tie-breaker *(analysis)* and Section 23 cost-penalty concept. | Matches Section 11/21A; contradicts Section 23 (`- Tax impact`) and Section 15.1 `Tax_i_norm (asc)` *(analysis)*. | Contradicts Section 11's `"Higher SellScore_i -> more attractive to sell"`. |
 | **Explanation Engine (Sec 21A)** | *(Analysis)* Negative contributions (`-w_T * Tax_norm`, `-w_OC * OC_norm`, `-w_E * AdjReturn_norm`) must be phrased without contradicting a sell action (e.g., citing `"Lower tax impact vs alternatives"` when `Tax_norm` is small, or filtering out offsetting retention penalties). | Literal Section 21A formulas apply, but explaining `"Sell because higher tax"` would directly contradict typical client expectations. | Requires rewriting Section 21A attribution direction. |
 
 ### 2.4 Implementation Dependencies
 
-1. **`PolicyRegistry` Gate ([`src/liquidation/policy.py`](../../src/liquidation/policy.py)):** Any future Phase 2 `SellScore` calculator must call `PolicyRegistry.require(DecisionId.DEC_A01)` and fail with `PolicyNotConfiguredError` if absent.
-2. **`FactorWeights` Validation ([`src/liquidation/weights.py`](../../src/liquidation/weights.py)):** Currently enforces non-negative weights (`>= 0.0`). Because the approved **Interpretation A** encodes signs via factor signs $s_k \in \{+1, -1\}$ (`LIQUIDITY` `+`, `RISK` `+`, `TAX` `-`, `LOSS_PROBABILITY` `+`, `OPPORTUNITY_COST` `-`, `ADJUSTED_RETURN` `-`), `FactorWeights` non-negativity remains compatible as-is.
-3. **Remaining Prerequisite Co-Blockers for `SellScore` Implementation (`phase-2-foundations.md` line 58):** Although `DEC-A01` and `DEC-J01` have Project Owner approval recorded on `2026-12-01`, **no scoring code is being implemented yet** because **`DEC-B01`** (regime weight normalization), **`DEC-B02`** (urgency adjustment / `w_E = 0` behavior), and **Section 14 `alpha_i`-band numeric recalibration** remain unresolved blockers.
+1. **`PolicyRegistry` Gate ([`src/liquidation/policy.py`](../../src/liquidation/policy.py)):** Any Phase 2 `SellScore` calculator must call `PolicyRegistry.require(DecisionId.DEC_A01)` and fail with `PolicyNotConfiguredError` if absent.
+2. **`FactorWeights` Validation ([`src/liquidation/weights.py`](../../src/liquidation/weights.py)):** Currently enforces non-negative weights (`>= 0.0`). If `DEC-A01` is approved using a separate sign map $s_k \in \{+1, -1\}$ (as in the proposed `SellScoreFormulaStrategy` / Interpretation A), `FactorWeights` remains valid as-is. If `DEC-A01` instead encodes signs directly into weight values, `FactorWeights` non-negative validation must be explicitly redesigned (`phase-2-foundations.md` line 17).
+3. **Prerequisite Co-Blockers for `SellScore` (`phase-2-foundations.md` line 58):** `DEC-A01`, `DEC-B01` (regime weight normalization), `DEC-B02` (urgency adjustment / `w_E = 0` behavior), and `DEC-J01` (input units/sign/horizon) must all be resolved before building the `SellScore` component.
 4. **Downstream Dependent Decisions:**
-   - **`DEC-B02` (per register):** Residual return sensitivity through `OC` (`- w_OC * OC_norm` under Interpretation A) remains pending `DEC-B02` approval.
-   - **`DEC-E01` (reviewer-observed in review pack):** Proposed `SingleScore` and `MultiScore` must align with `AdjSellScore` directionality ("higher = sell first" under Interpretation A) once `DEC-E01` is resolved.
-   - **`DEC-C01` / `DEC-D01` (analysis):** Context overlay terms remain pending; higher `AdjSellScore` = sell first is consistent with their sign direction.
-   - **`DEC-F01` / Section 14 `alpha_i` Calibration (analysis — STILL PENDING):** Because Interpretation A caps `BaseSellScore_i` at `+0.60` under Section 7 base weights (`[-0.40, +0.60]`), **numeric recalibration of Section 14's `alpha_i` bands (`>= 0.70`, `0.40 <= x < 0.70`, `< 0.40`) remains PENDING** before allocation/scoring code can ship.
+   - **`DEC-B02` (per register):** Residual return sensitivity through `OC` depends on the sign of `OC` decided in `DEC-A01`.
+   - **`DEC-E01` (reviewer-observed in review pack):** Proposed `SingleScore` and `MultiScore` use identical factor terms and directionality as `AdjSellScore`, and Section 17's `argmin` vs `argmax` depends on whether higher `SellScore` means "sell first" (Options A/B) or "retain" (Option C).
+   - **`DEC-C01` / `DEC-D01` (analysis):** Context overlay terms (`+0.05 * L_norm`, `+0.05 * LP_norm`, `+0.05 * Risk_norm`, real estate `±0.05 * (1 - L_norm)`) assume higher `AdjSellScore` means higher sell attractiveness; Option C would invert them.
+   - **`DEC-F01` / Section 14 `alpha_i` Calibration (analysis):** If Interpretation A is approved and shifts `BaseSellScore_i` into `[-0.40, +0.60]` under base weights, Section 14's `alpha_i` thresholds (`0.70`, `0.40`) require explicit **numeric recalibration** or confirmation before allocation/scoring code can be finalized.
 
-### 2.5 Test Implications
+### 2.5 Test Implications & Acceptance Criteria
 
-- **No Test Files Modified Here:** Per documentation-only scope and remaining `DEC-B01` / `DEC-B02` / `alpha_i`-recalibration blockers, no tests in `tests/liquidation/` are modified in this PR.
-- **Gated Scenario in [`phase-2-test-plan.md`](phase-2-test-plan.md):** `test_sell_score_calculation_invariants` (line 43) remains gated until `DEC-B01`, `DEC-B02`, and `alpha_i`-band recalibration also clear and scoring implementation begins.
-- **Confirmed Invariants That Must Hold Once Scoring Is Implemented:**
+- **No Test Files Modified Here:** While `DEC-A01` remains `PENDING`, no tests in `tests/liquidation/` are modified or parameterized for an unapproved policy.
+- **Gated Scenario in [`phase-2-test-plan.md`](phase-2-test-plan.md):** `test_sell_score_calculation_invariants` (line 43) is tagged `Requires Approval (DEC-A01 signs)` and must remain excluded from mandatory acceptance until `DEC-A01` (and co-blockers `DEC-B01`, `DEC-B02`, `DEC-J01`) are signed off.
+- **Confirmed Invariants That Must Hold Regardless of Sign Choice:**
   - `test_factor_contributions_sum_integrity`: $\sum_k C_{i,k}$ must equal `BaseSellScore_i` within `1e-9` (using [`check_contribution_reconciliation`](../../src/liquidation/scoring_utils.py)).
   - `test_explain_contribution_reconciliation`: `TotalSellScore_i == sum(BaseContributions) + Delta_intelligence` within `1e-9`.
   - `test_explain_no_fabricated_factors` and `test_explanation_top_contributors_filter`: rank by $|\text{contribution}|$ and ignore $|\text{contribution}| < 0.02$ without contradictory wording.
-- **Guard Tests in [`tests/liquidation/test_policy.py`](../../tests/liquidation/test_policy.py):** `TestNoDefaultsGuards` remains untouched and passing.
-- **Future Test Coverage Needed When Scoring Unblocks:** Parameterized tests verifying Interpretation A sign polarity (`TAX-`, `OC-`, `ADJUSTED_RETURN-`, `LIQUIDITY+`, `RISK+`, `LOSS_PROBABILITY+`), tie-breaker consistency with Section 15.1, and `AdjSellScore` distribution against the recalibrated Section 14 `alpha_i` bands.
+- **Guard Tests in [`tests/liquidation/test_policy.py`](../../tests/liquidation/test_policy.py):** `TestNoDefaultsGuards` enforces that `src.liquidation` exposes no `DEFAULT`, `REGIME_WEIGHTS`, `SIGN`, or `THRESHOLD` policy constants while decisions remain pending.
+- **Acceptance Criteria Once Approved (Future Implementation Gate):** Parameterized unit tests verifying the approved 6-factor sign polarity, reconciliation with Section 15.1 tie-breaking, and `AdjSellScore` distribution against confirmed/recalibrated Section 14 `alpha_i` bands.
 
 ### 2.6 Validation & Data Requirements
 
-With the Project Owner decision recorded on `2026-12-01` for `DEC-A01` (Interpretation A), the remaining data/validation work before scoring implementation is:
+Before and during stakeholder sign-off on `DEC-A01`, the following validation/data evidence should be reviewed:
 
-1. **Section 14 `alpha_i`-Band Calibration Data (PENDING):** Run portfolio simulations using Interpretation A (`BaseSellScore_i` in `[-0.40, +0.60]` under Section 7 base weights) alongside `DEC-B01`/`DEC-B02` candidates to determine recalibrated `alpha_i` band cutoffs (replacing or confirming `0.40` and `0.70`) and verify Section 17 `delta = 0.05` scale compatibility.
-2. **Explanation Engine Sign-Off Rule:** Confirm how negative factor contributions (`-w_T * Tax_norm`, `-w_OC * OC_norm`, `-w_E * AdjReturn_norm`) should be rendered in Section 21A `Reason_i` text so explanations never contradict a sell recommendation.
+1. **Explicit 6-Factor Sign Specification:** Written confirmation of $s_k \in \{+1, -1\}$ for all six `FactorName` members (`LIQUIDITY`, `RISK`, `TAX`, `LOSS_PROBABILITY`, `OPPORTUNITY_COST`, `ADJUSTED_RETURN`) and confirmation that higher `SellScore` means sell first (or explicit rejection in favor of Option C).
+2. **Portfolio Simulation / Backtest Evidence (Data Requirement):** Quantitative comparison of Interpretations A vs B across representative client portfolios (including assets with unrealized gains, unrealized losses where `Tax = 0`, negative `mu`, and varying position sizes `V_i`), measuring:
+   - Total realized capital gains tax (`sum(Tax_sold)`),
+   - Opportunity cost foregone, and
+   - Distribution of `BaseSellScore_i` and `AdjSellScore_i` relative to Section 14 `alpha_i` bands (`0.40`, `0.70`) — including proposed `alpha_i`-band numeric recalibration if Interpretation A is chosen — and Section 17 `delta = 0.05`.
+3. **Explanation Engine Sign-Off Rule:** Written confirmation of how negative factor contributions (`-w_T * Tax_norm`, `-w_OC * OC_norm`, `-w_E * AdjReturn_norm`) should be surfaced or suppressed in Section 21A `Reason_i` text so explanations never contradict a sell recommendation.
 
-### 2.7 Remaining Unresolved Items & Historical Ambiguities (DEC-A01)
+### 2.7 Unresolved Ambiguities
 
-1. **Section 14 `alpha_i`-Band Numeric Recalibration (PENDING — Direct Scoring Blocker):** Under Interpretation A, `BaseSellScore_i` in `NEUTRAL` is capped at `+0.60` (and `+0.6957` in `RISK_OFF` normalized), so the numeric recalibration of Section 14 `alpha_i` thresholds remains open and pending.
-2. **Co-Blockers `DEC-B01` and `DEC-B02` (PENDING):** `SellScore` cannot be implemented until regime weight normalization (`DEC-B01`) and urgency adjustment (`DEC-B02`) are also decided.
-3. **Retained Historical Ambiguities Addressed by Owner Choice (2026-12-01):**
-   - *6-factor scope (`RQ-A01-1`):* Resolved by Project Owner selection of `LIQUIDITY+`, `RISK+`, `TAX-`, `LOSS_PROBABILITY+`, `OPPORTUNITY_COST-`, `ADJUSTED_RETURN-`.
-   - *Tax-loss harvesting (`RQ-A01-2`):* Not selected; `Tax_i = max(0, G_i) * T_i` remains a non-negative tax-penalty factor (`TAX-`), matching Section 15.1 `Tax_i_norm (asc)`.
-   - *Spec text discrepancy:* PDF Section 11/21A literal `+Tax`/`+OC` and Section 23 polarity mismatch are superseded for policy direction by the Project Owner's `DEC-A01` Interpretation A selection (and aligned with Section 15.1).
-4. **Governance / Co-Signature Status:** Register matrix originally listed `Head of Quantitative Research` and status line listed `Finance` (`phase-2-stakeholder-decision-review.md` lines 98–100). This document records **Project Owner approval on 2026-12-01 only** and does not claim Finance or Quantitative Research co-signature.
+1. **Full 6-Factor Scope (`RQ-A01-1` from review pack):** The register question asks only about `Tax_i_norm` and `OC_i_norm`. Formal sign-off should confirm all six signs (`LIQUIDITY+`, `RISK+`, `TAX-`, `LOSS_PROBABILITY+`, `OPPORTUNITY_COST-`, `ADJUSTED_RETURN-` under proposed Interpretation A).
+2. **Tax-Loss Harvesting Objective (`RQ-A01-2` from review pack + Section 5 analysis):** If a positive `Tax` sign is intended for tax-loss harvesting, no specification defines how `Tax_i = max(0, G_i) * T_i` (which treats all losses identically as `0.0`) would represent loss-harvesting priority.
+3. **Section 15.1 Tie-Breaker Contradiction (PDF-verified):** PDF Section 15.1 sorts ties by `Tax_i_norm (asc)` (lower tax preferred to sell), directly contradicting Section 11/21A's positive `+ w_T * Tax_i_norm` term.
+4. **Section 11 PDF Formatting Omission (PDF-verified):** PDF p. 3 omits explicit `+` operators before `(w_R ...)`, `(w_T ...)`, `(w_P ...)`, `(w_OC ...)`; only Section 21A confirms the literal `+` signs in the PDF's authorial intent.
+5. **Section 23 Polarity Mismatch:** Section 23 writes `Decision = Future Potential (AdjReturn) - Risk - Liquidity cost - Tax impact ...`, which is retention-oriented (`+AdjReturn`, `-Risk`, `-Liquidity cost`), whereas Section 11 is sell-oriented (`+Liquidity`, `+Risk`, `-AdjReturn`).
+6. **Section 14 `alpha_i`-Band Numeric Recalibration Under Interpretation A (Analysis — PENDING):** Under Interpretation A, `BaseSellScore_i` in `NEUTRAL` is capped at `+0.60` (and `+0.6957` in `RISK_OFF` normalized), leaving Section 14's `>= 0.70` band unreachable from `BaseSellScore` alone unless thresholds are recalibrated or explicitly confirmed.
+7. **Owner Discrepancy:** Register matrix names `Head of Quantitative Research`; per-decision status line names `Finance` (`phase-2-stakeholder-decision-review.md` lines 98–100).
 
-### 2.8 Decision Attribution & Governance Record (DEC-A01)
+### 2.8 Exact Owner Sign-Offs Required (DEC-A01)
 
-| Role / Authority | Source / Scope | Status as of 2026-12-01 |
+Because the existing repository documents list two different stakeholder owners without reconciling them, both must be addressed explicitly — and **neither sign-off has been recorded yet**:
+
+| Role / Authority | Source | Current Status & Required Action |
 |---|---|---|
-| **Project Owner** | Direct owner policy selection recorded in this analysis (`2026-12-01`) | **APPROVED (2026-12-01):** Interpretation A; higher `SellScore` = sell first; signs `LIQUIDITY+`, `RISK+`, `TAX-`, `LOSS_PROBABILITY+`, `OPPORTUNITY_COST-`, `ADJUSTED_RETURN-`. (`alpha_i`-band numeric recalibration remains **PENDING**.) |
-| **Head of Quantitative Research** | Register Decision Status Summary Matrix (`Primary Stakeholder`, [`phase-2-business-decisions.md`](phase-2-business-decisions.md) line 303) | **Not recorded here** (no Quant co-signature claimed in this PR). |
-| **Finance Lead / Authorized Finance Signatory** | Register Per-Decision Approval Status ([`phase-2-business-decisions.md`](phase-2-business-decisions.md) line 64) | **Not recorded here** (no Finance co-signature claimed in this PR). |
-| **Repository Code Owners (`@aaryaakhandwani`, `@swayamtalreja`)** | [`.github/CODEOWNERS`](../../.github/CODEOWNERS) | PR review/merge approval required for merging repository updates. |
+| **Head of Quantitative Research** | Register Decision Status Summary Matrix (`Primary Stakeholder`, [`phase-2-business-decisions.md`](phase-2-business-decisions.md) line 303) | **`PENDING`** — Technical/quantitative sign-off required on factor signs $s_k$, `OC` sign interaction with `DEC-B02`, Section 14 `alpha_i`-band calibration, and `DEC-E01` alignment. |
+| **Finance Lead / Authorized Finance Signatory** | Register Per-Decision Approval Status (`PENDING FINANCE SIGN-OFF`, [`phase-2-business-decisions.md`](phase-2-business-decisions.md) line 64) | **`PENDING`** — Binding fiduciary/tax policy sign-off required on `Tax` and `OC` directionality (Interpretation A vs B vs C). |
+| **Repository Code Owners (`@aaryaakhandwani`, `@swayamtalreja`, `@onkardamal`)** | [`.github/CODEOWNERS`](../../.github/CODEOWNERS) | PR review/merge approval required when transcribing signed-off decisions into the register and subsequent Phase 2 implementation PRs. |
 
 ---
 
 ## 3. DEC-J01: Input Convention Standardization (Drawdown, Tax Rate, Horizon)
 
-### 3.1 Source-Backed Facts & Baseline History
+### 3.1 Source-Backed Facts
 
-- **Recorded Owner Decision (2026-12-01):** **Project Owner Approved** — strict engine-boundary decimal conventions:
-  - `max_drawdown` (`DD_i`): non-negative magnitude in `[0, 1]`, with upstream negative feeds converted by **Data Engineering ETL** prior to the engine boundary.
-  - `tax_rate` (`T_i`) and `rebalance_threshold`: strict decimal fractions in `[0, 1]`, with percentage-point values **rejected at the engine boundary**.
-  - `expected_return` (`mu_i`) and `volatility` (`sigma_i`): **annualized decimals on the same documented horizon across all asset types**.
-  - No Data Engineering, Finance, or Quantitative Research co-signature is recorded here.
-- **Historical Baseline Status (`origin/main` `e2c9a77`):** In [`phase-2-business-decisions.md`](phase-2-business-decisions.md) (lines 20, 295), [`phase-2-stakeholder-decision-review.md`](phase-2-stakeholder-decision-review.md) (lines 7, 639, 754), and [`phase-2-foundations.md`](phase-2-foundations.md) (lines 33, 47), `DEC-J01` was recorded as `PENDING` prior to this Project Owner decision; those baseline documents and schemas on `main` are not modified in this PR.
-- **Blocker Status:** Matrix classification in [`phase-2-business-decisions.md`](phase-2-business-decisions.md) (line 313) was **`YES — Blocker for Engine Inputs`**. With the Project Owner's `DEC-J01` decision recorded, scoring implementation remains unstarted because **`DEC-B01`**, **`DEC-B02`**, and **Section 14 `alpha_i`-band numeric recalibration** remain unresolved blockers.
+- **Approval Status:** **`PENDING`**. Listed as unresolved in [`phase-2-business-decisions.md`](phase-2-business-decisions.md) (lines 20, 295), [`phase-2-stakeholder-decision-review.md`](phase-2-stakeholder-decision-review.md) (lines 7, 639, 754), and [`phase-2-foundations.md`](phase-2-foundations.md) (lines 33, 47).
+- **Blocker Status:** Matrix classification in [`phase-2-business-decisions.md`](phase-2-business-decisions.md) (line 313) is **`YES — Blocker for Engine Inputs`**.
 - **Foundations Caveat ([`phase-2-foundations.md`](phase-2-foundations.md) lines 19, 47, 54, 58; [`src/liquidation/factors.py`](../../src/liquidation/factors.py) lines 79–84):**
   - `RISK`, `TAX`, and `OPPORTUNITY_COST` columns (both raw and normalized) in `FactorTable` are **provisional**.
   - They carry unresolved drawdown sign, tax-rate unit, and horizon unit conventions unchanged from Phase 1.
@@ -224,24 +218,31 @@ With the Project Owner decision recorded on `2026-12-01` for `DEC-A01` (Interpre
     - [`tests/liquidation/test_factors.py`](../../tests/liquidation/test_factors.py): `test_no_unit_conversion_or_sign_applied_to_raw_values` (lines 132–137).
   - **Test Plan Gap:** [`phase-2-test-plan.md`](phase-2-test-plan.md) has **zero scenarios** tagged `Requires Approval (DEC-J01)` (also noted in [`phase-2-stakeholder-decision-review.md`](phase-2-stakeholder-decision-review.md) lines 663, 706).
 
-### 3.2 Owner-Selected Policy & Grounded Historical Framing
+### 3.2 Grounded Proposal & Decision Framing (All Proposed, None Approved)
 
-#### Recorded Policy Choice (Project Owner Approved, 2026-12-01)
+#### Grounded Proposal Stated in Existing Documentation
 
-The Project Owner approved strict **engine-boundary decimal** standardization across all `DEC-J01` inputs:
+From [`phase-2-business-decisions.md`](phase-2-business-decisions.md) (lines 288–294) and [`phase-2-stakeholder-decision-review.md`](phase-2-stakeholder-decision-review.md) (lines 656–658), the register lists a single candidate proposal (**proposed, not approved**):
 
-- **`max_drawdown` (`DD_i`):** Non-negative decimal magnitude in **`[0, 1]`**; any upstream feeds that emit negative drawdowns (e.g., `-0.25`) must be converted by **Data Engineering ETL** before reaching the engine boundary.
-- **`tax_rate` (`T_i`):** Strict decimal fraction in **`[0, 1]`** (e.g., `0.15` for 15%); percentage-point values (e.g., `15.0`) are **rejected at the engine boundary** (no silent `/ 100` conversion).
-- **`rebalance_threshold`:** Strict decimal fraction in **`[0, 1]`** (e.g., `0.05` for 5 percentage points); percentage-point values (e.g., `5.0`) are **rejected at the engine boundary**.
-- **`expected_return` (`mu_i`) & `volatility` (`sigma_i`):** **Annualized decimals on the same documented horizon across all asset types** (`stock`, `MF`, `gold`, `FD`, `bond`, `real_estate`, `cash`).
+- **Proposed Standardization (Strict Decimal Units at All Internal Calculation Boundaries — candidate proposal for review):**
+  - `max_drawdown`: Non-negative magnitude in `[0, 1]` (or decimal scale).
+  - `tax_rate`: Decimal fraction in `[0, 1]` (e.g., `0.15` for 15%).
+  - `rebalance_threshold`: Decimal fraction in `[0, 1]` (e.g., `0.05` for 5%).
+  - `expected_return`: Annualized decimal fraction.
 
-#### Grounded Proposal & Framing Evaluated (Historical Register Record)
+#### Decision Framing & Candidate Package for Review (Not an Approved Policy)
 
-From [`phase-2-business-decisions.md`](phase-2-business-decisions.md) (lines 288–294) and [`phase-2-stakeholder-decision-review.md`](phase-2-stakeholder-decision-review.md) (lines 656–658), the register listed the strict-decimal candidate proposal that the Project Owner adopted and made explicit across the remaining sub-dimensions:
+Because the register presents four distinct sub-questions (`max_drawdown` sign/scale, `tax_rate` unit, `rebalance_threshold` unit, and `expected_return` horizon) while its clarification question explicitly asks only about the first three as non-negative decimals, stakeholders (User, Data Engineering, Finance, and Quantitative Research) should explicitly decide each sub-dimension (**none is approved**):
 
-1. **Framing J1 — `max_drawdown` (`DD_i`) Sign & Conversion Ownership (Resolved by Owner Decision):** Engine boundary requires non-negative `[0, 1]` magnitude (`J1-A`), while upstream negative feeds are converted by Data Engineering ETL prior to ingestion (`J1-B` ETL ownership).
-2. **Framing J2 — `tax_rate` (`T_i`) & `rebalance_threshold` Units & Bounds (Resolved by Owner Decision):** Strict `[0, 1]` decimals enforced at the engine boundary (`J2-A`), rejecting percentage-point values (`> 1.0`) rather than converting silently at the engine.
-3. **Framing J3 — `expected_return` (`mu_i`) Horizon & Volatility (`sigma_i`) Parity (Resolved by Owner Decision):** Both `expected_return` and `volatility` are annualized decimals on the same documented horizon across all asset types (`J3-A` + `J3-C`), addressing `RQ-J01-1` and `Risk = 0.5 * sigma_i + 0.5 * DD_i` scale parity.
+1. **Framing J1 — `max_drawdown` (`DD_i`) Sign & Conversion Ownership:**
+   - **Proposed Option J1-A (Register + ETL split — candidate recommendation for review):** Engine boundary requires non-negative decimal magnitude in `[0, 1]` (`0.25` for 25% drawdown) and rejects negative values; **Data Engineering ETL** converts any upstream negative drawdown feeds prior to calling the engine.
+   - **Alternative Option J1-B (Engine-boundary conversion adapter):** Upstream feeds pass negative drawdowns (`-0.25`) directly into `LiquidationRequest`, and an explicit policy-configured engine adapter converts via `abs(DD)` / `-DD` before `calculate_risk`. *(Note: Silent guessing on mixed-sign portfolios is unsafe because a positive number cannot be distinguished from a missing sign vs. a data error.)*
+2. **Framing J2 — `tax_rate` (`T_i`) & `rebalance_threshold` Units & Bounds:**
+   - **Proposed Option J2-A (Strict `[0, 1]` decimals at engine boundary — candidate recommendation for review):** Enforce `[0, 1]` at schema validation for both `tax_rate` and `rebalance_threshold`, **rejecting percentage-point values** (`> 1.0`, e.g., `15.0` or `5.0`) at the engine boundary with no silent `/ 100` heuristic. Data Engineering ETL normalizes any percentage-based upstream feeds beforehand.
+   - **Alternative Option J2-B (Percentage-point API for `rebalance_threshold` only):** Not proposed by the register; would require explicit `/ 100` conversion inside Section 19 rebalance logic because `W_i` and `TargetWeight_i` are already `[0, 1]`.
+3. **Framing J3 — `expected_return` (`mu_i`) Horizon & Volatility (`sigma_i`) Parity:**
+   - **Proposed Option J3-A (Annualized decimals on the same documented horizon — candidate recommendation for review):** Both `expected_return` (`mu_i`) and `volatility` (`sigma_i`) are supplied as **annualized decimals on the same documented horizon across all 7 `AssetType`s**, ensuring scale parity in `Risk = 0.5 * sigma_i + 0.5 * DD_i` and `DEC-H01` (`RQ-J01-1`).
+   - **Alternative Option J3-B (Horizon-matched to `TU`):** Each asset's `mu_i` is scaled to `TU` days (requires defining day-count convention, compounding vs. simple scaling, and `TU = 0` behavior).
 
 ### 3.3 Consequences
 
@@ -255,92 +256,105 @@ From [`phase-2-business-decisions.md`](phase-2-business-decisions.md) (lines 288
 
 ### 3.4 Implementation Dependencies
 
-1. **Input Schemas ([`src/liquidation/schemas.py`](../../src/liquidation/schemas.py)):** Under the Project Owner's `DEC-J01` decision (`2026-12-01`), future schema hardening must enforce `[0.0, 1.0]` on `PortfolioAsset.max_drawdown`, `PortfolioAsset.tax_rate`, and `RebalanceInfo.rebalance_threshold` (rejecting percentage-point values and negative drawdowns at the engine boundary) and document the shared annualized decimal horizon for `expected_return` and `volatility`. **No schema edits are made in this PR** because Phase 2 implementation remains blocked by `DEC-B01`, `DEC-B02`, and `alpha_i`-band recalibration.
-2. **Upstream ETL Responsibility (Data Engineering):** Upstream feeds that emit negative `max_drawdown` values must be converted to non-negative `[0, 1]` magnitude by **Data Engineering ETL** prior to calling the engine boundary.
-3. **Derived Calculations ([`src/liquidation/calculations.py`](../../src/liquidation/calculations.py)) & Factor Preparation ([`src/liquidation/factors.py`](../../src/liquidation/factors.py)):** Once engine-boundary validation and ETL conversion are wired in a future implementation PR, `FactorTable` columns `RISK`, `TAX`, and `OPPORTUNITY_COST` will be recomputed from confirmed strict-decimal inputs.
-4. **Downstream Decisions Affected:**
-   - `SellScore` (`DEC-A01`, `DEC-B01`, `DEC-B02`): cannot be implemented until `DEC-B01`, `DEC-B02`, and `alpha_i`-band numeric recalibration also clear.
-   - `DEC-H01` (`Confidence`): benefits from annualized decimal `expected_return` and `volatility` / `max_drawdown` scale alignment.
-   - Spec Section 19 Rebalancing Trigger: `rebalance_threshold` in `[0, 1]` aligns directly with `W_i` and `TargetWeight_i` (`[0, 1]`).
+1. **Input Schemas ([`src/liquidation/schemas.py`](../../src/liquidation/schemas.py)):** Updating validation constraints on `PortfolioAsset.max_drawdown`, `PortfolioAsset.tax_rate`, `PortfolioAsset.volatility`, and `RebalanceInfo.rebalance_threshold` depends directly on `DEC-J01`.
+2. **Derived Calculations ([`src/liquidation/calculations.py`](../../src/liquidation/calculations.py)):** `calculate_tax`, `calculate_risk`, `calculate_opportunity_cost`, and `calculate_adjusted_return` depend on `DEC-J01` to know whether inputs arrive pre-standardized (with ETL converting negative drawdowns beforehand) or require an explicit policy-configured normalization adapter via `PolicyRegistry.require(DecisionId.DEC_J01)`.
+3. **Factor Preparation ([`src/liquidation/factors.py`](../../src/liquidation/factors.py)):** `FactorTable` columns `RISK`, `TAX`, and `OPPORTUNITY_COST` (and downstream `ADJUSTED_RETURN` horizon semantics) are explicitly marked provisional until `DEC-J01` is resolved.
+4. **Downstream Decisions Blocked or Affected:**
+   - `SellScore` (`DEC-A01`, `DEC-B01`, `DEC-B02`): cannot use `RISK`, `TAX`, `OPPORTUNITY_COST` safely without `DEC-J01`.
+   - `DEC-H01` (`Confidence`): depends on `AdjReturn` and `Risk` scales.
+   - Spec Section 19 Rebalancing Trigger: depends on `rebalance_threshold` decimal parity with `W_i` and `TargetWeight_i`.
 
-### 3.5 Test Implications
+### 3.5 Test Implications & Acceptance Criteria
 
-- **No Test Files Modified Here:** Per documentation-only scope, existing Phase 1 permissive tests remain untouched in `tests/liquidation/`.
-- **Existing Phase 1 Tests Scheduled for Future Update When Implementation PR Runs:**
+- **Existing Phase 1 Tests That Must Be Revisited Only After Sign-Off:**
   - [`tests/liquidation/test_schemas.py`](../../tests/liquidation/test_schemas.py): `test_unbounded_liquidity_and_unconfirmed_conventions_not_over_locked` (lines 141–149) and `test_rebalance_threshold_accepts_unconfirmed_percentage_point_units` (lines 371–374).
   - [`tests/liquidation/test_calculations.py`](../../tests/liquidation/test_calculations.py): `test_calculate_tax_does_not_auto_convert_or_cap_unconfirmed_units` (lines 47–48) and `test_calculate_risk_preserves_formula_when_max_drawdown_negative` (lines 79–81).
   - [`tests/liquidation/test_factors.py`](../../tests/liquidation/test_factors.py): `test_no_unit_conversion_or_sign_applied_to_raw_values` (lines 132–137).
-- **Test Plan Scenarios to Add in Future Implementation ([`phase-2-test-plan.md`](phase-2-test-plan.md)):**
-  - Add `DEC-J01` verification scenarios covering:
-    1. Rejection of negative `max_drawdown` and values `> 1.0` at the engine boundary (with ETL converting negative upstream feeds beforehand) and `RISK_norm` recomputation,
-    2. Rejection of percentage-point `tax_rate` values (`> 1.0`) at the engine boundary,
-    3. Rejection of percentage-point `rebalance_threshold` values (`> 1.0`) and parity with `[0, 1]` portfolio weights,
-    4. `expected_return` and `volatility` annualized-decimal horizon consistency across all asset types, and
+  - These tests currently protect the policy-neutral Phase 1 boundary and must **not** be altered until `DEC-J01` is formally approved.
+- **Missing Test Plan Scenarios in [`phase-2-test-plan.md`](phase-2-test-plan.md):**
+  - Currently **0 scenarios** are tagged `Requires Approval (DEC-J01)`. Once `DEC-J01` is decided, acceptance criteria and new test scenarios should cover:
+    1. `max_drawdown` sign/bounds enforcement (e.g., rejecting negative values and values `> 1.0` at the engine boundary if J1-A is approved) and `RISK_norm` recomputation,
+    2. `tax_rate` decimal `[0, 1]` bounds (rejecting percentage-point feeds like `15.0` at the engine boundary if strict decimals are approved),
+    3. `rebalance_threshold` unit parity with `[0, 1]` portfolio weights (rejecting `5.0` if strict decimals are approved),
+    4. `expected_return` and `volatility` annualized-decimal horizon consistency (`OC`, `AdjReturn`, `Risk` parity across asset classes), and
     5. `PolicyRegistry.require(DecisionId.DEC_J01)` enforcement where gated.
 
 ### 3.6 Validation & Data Requirements
 
-With the Project Owner decision recorded on `2026-12-01` for `DEC-J01`, the remaining operational/data checks before implementation are:
+1. **Upstream Feed Contract Audit (Required from Data Engineering):** Document exact units, sign conventions, missing-data behavior, and calculation horizons for every `AssetType` (`stock`, `MF`, `gold`, `FD`, `bond`, `real_estate`, `cash`) for:
+   - `max_drawdown` (`DD_i`),
+   - `volatility` (`sigma_i`),
+   - `expected_return` (`mu_i`),
+   - `tax_rate` (`T_i`),
+   - `rebalance_threshold`, and
+   - `liquidity` (`L_i`, whose bounds after `∈` are blank in PDF Section 3).
+2. **ETL vs. Engine Boundary Contract:** Confirm in writing whether Data Engineering ETL transforms negative drawdowns and percentage feeds into strict `[0, 1]` decimals before calling `LiquidationRequest`, or whether an explicit `DEC-J01` adapter runs inside the engine — and verify **no silent heuristic `/ 100` auto-conversion** is used.
+3. **Cross-Asset Horizon Parity Verification:** Verify that `expected_return` (`mu_i`) and `volatility` (`sigma_i`) across equities, mutual funds, gold, FDs, bonds, real estate, and cash are emitted on the exact same documented horizon (e.g., annualized decimal).
 
-1. **Data Engineering ETL Audit & Horizon Documentation:** Verify across all 7 `AssetType`s (`stock`, `MF`, `gold`, `FD`, `bond`, `real_estate`, `cash`) that:
-   - Negative `max_drawdown` feeds are converted to non-negative `[0, 1]` magnitudes in ETL before reaching the engine,
-   - `tax_rate` and `rebalance_threshold` arrive as `[0, 1]` decimals (percentage-point inputs are not passed to the engine), and
-   - `expected_return` (`mu_i`) and `volatility` (`sigma_i`) are emitted as annualized decimals on the exact same documented horizon across all asset types (plus documenting `L_i` scale, whose PDF Section 3 bounds after `∈` were blank).
-2. **Engine-Boundary Rejection Verification:** Ensure no silent `/ 100` heuristic conversion is ever introduced at the engine boundary.
+### 3.7 Unresolved Ambiguities
 
-### 3.7 Remaining Unresolved Items & Historical Ambiguities (DEC-J01)
+1. **`expected_return` Horizon Omitted from Register Question (`RQ-J01-1` from review pack):** The register's four sub-questions include `expected_return` horizon, and its proposal specifies "annualized decimal fraction", yet the register's clarification question omits `expected_return` completely.
+2. **Negative Drawdown Conversion Ownership (`RQ-J01-2` from review pack):** The register question presupposes non-negative `max_drawdown`. If upstream feeds emit negative drawdowns (common in market data libraries), formal sign-off must confirm whether Data Engineering ETL or the engine owns conversion.
+3. **`volatility` (`sigma_i`) Scale & Horizon Parity (Analysis):** `Risk = 0.5 * sigma_i + 0.5 * DD_i` adds `sigma_i` and `DD_i` directly. Neither the PDF nor the register confirms that `sigma_i` is annualized decimal (rather than daily/monthly or percentage points) or specifies the lookback horizon pairing between `sigma_i` and `DD_i`.
+4. **Upper-Bound Edge Cases (`[0, 1]` vs `> 1.0`, Analysis):** Register prose says `max_drawdown` `"in [0, 1] or decimal scale"`. For unlevered long assets `DD <= 1.0`, whereas leveraged or short positions could theoretically exceed `1.0`, and certain tax/penalty regimes could theoretically be questioned for `tax_rate` bounds. Exact upper bounds (`<= 1.0` vs `>= 0.0`) remain unconfirmed.
+5. **Rebalance Threshold Domain vs. Spec Section 19 Prose:** Spec Section 19 writes `"5–10 percentage points"` while `W_i` and `TargetWeight_i` are decimals in `[0, 1]`. Whether `rebalance_threshold` API input is `0.05` or `5.0` (rejected vs converted) is unresolved.
+6. **Adjacent Input Ambiguity (`liquidity` `L_i`, PDF Section 3):** PDF Section 3 leaves `L_i ∈ ` blank (`schemas.py` leaves `liquidity` unbounded). While not named in `DEC-J01`, Data Engineering feed audits should record `L_i`'s scale alongside `DEC-J01` fields.
+7. **Owner Discrepancy:** Register matrix names `Data Engineering`; per-decision status line names `Data Engineering & Finance` (`phase-2-stakeholder-decision-review.md` lines 639, 702).
 
-1. **Retained Historical Ambiguities Addressed by Owner Choice (2026-12-01):**
-   - `max_drawdown`: Non-negative `[0, 1]` at the engine boundary; Data Engineering ETL converts negative upstream feeds (`RQ-J01-2`).
-   - `tax_rate` & `rebalance_threshold`: Strict `[0, 1]` decimals at the engine boundary; percentage-point inputs are rejected.
-   - `expected_return` & `volatility`: Annualized decimals on the same documented horizon across asset types (`RQ-J01-1` and `Risk` scale parity).
-2. **Adjacent Input Scale (`liquidity` `L_i`, PDF Section 3):** PDF Section 3 leaves `L_i ∈ ` blank (`schemas.py` leaves `liquidity` unbounded); Data Engineering feed documentation should still record `L_i`'s scale alongside `DEC-J01` fields.
-3. **Governance / Co-Signature Status:** Register matrix originally listed `Data Engineering` and status line listed `Data Engineering & Finance` (`phase-2-stakeholder-decision-review.md` lines 639, 702). This document records **Project Owner approval on 2026-12-01 only** and does not claim Data Engineering, Finance, or Quantitative Research co-signature.
+### 3.8 Exact Owner Sign-Offs Required (DEC-J01)
 
-### 3.8 Decision Attribution & Governance Record (DEC-J01)
+All required sign-offs below remain **`PENDING`**; none has been recorded:
 
-| Role / Authority | Source / Scope | Status as of 2026-12-01 |
+| Role / Authority | Source | Current Status & Required Action |
 |---|---|---|
-| **Project Owner** | Direct owner policy selection recorded in this analysis (`2026-12-01`) | **APPROVED (2026-12-01):** Strict engine-boundary decimals — `max_drawdown` `[0, 1]` non-negative (negative upstream feeds converted by Data Engineering ETL); `tax_rate` and `rebalance_threshold` `[0, 1]` (percentage-point inputs rejected at engine boundary); `expected_return` and `volatility` annualized decimals on the same documented horizon across asset types. |
-| **Data Engineering Lead** | Register Decision Status Summary Matrix (`Primary Stakeholder`, [`phase-2-business-decisions.md`](phase-2-business-decisions.md) line 313) & Status Line | **Not recorded here** (no Data Engineering co-signature claimed in this PR). |
-| **Finance Lead / Authorized Finance Signatory** | Register Per-Decision Approval Status ([`phase-2-business-decisions.md`](phase-2-business-decisions.md) line 295) | **Not recorded here** (no Finance co-signature claimed in this PR). |
-| **Quantitative Research** | `Risk = 0.5 * sigma + 0.5 * DD` & `DEC-H01` dependency | **Not recorded here** (no Quant co-signature claimed in this PR). |
-| **Repository Code Owners (`@aaryaakhandwani`, `@swayamtalreja`)** | [`.github/CODEOWNERS`](../../.github/CODEOWNERS) | PR review/merge approval required for merging repository updates. |
+| **Data Engineering Lead** | Register Decision Status Summary Matrix (`Primary Stakeholder`, [`phase-2-business-decisions.md`](phase-2-business-decisions.md) line 313) & Status Line | **`PENDING`** — Attest upstream feed units/signs/horizons across all `AssetType`s and confirm ETL vs engine-boundary conversion ownership for `DD_i`, `T_i`, `mu_i`, `sigma_i`, and `rebalance_threshold`. |
+| **Finance Lead / Authorized Finance Signatory** | Register Per-Decision Approval Status (`PENDING DATA ENGINEERING & FINANCE SIGN-OFF`, [`phase-2-business-decisions.md`](phase-2-business-decisions.md) line 295) | **`PENDING`** — Confirm financial meaning of `tax_rate` (effective marginal rate in `[0, 1]`), `max_drawdown` magnitude convention, `expected_return` horizon, and `rebalance_threshold` decimal convention. |
+| **Quantitative Research (Recommended Co-Reviewer, Analysis)** | Dependency on `Risk = 0.5 * sigma + 0.5 * DD` and `DEC-H01` | **`PENDING`** — Confirm `sigma_i` vs `DD_i` scale/horizon parity and `expected_return` horizon impact on `OC` and `Confidence`. |
+| **Repository Code Owners (`@aaryaakhandwani`, `@swayamtalreja`, `@onkardamal`)** | [`.github/CODEOWNERS`](../../.github/CODEOWNERS) | PR review/merge approval required when transcribing signed-off decisions into the register and Phase 2 implementation PRs. |
 
 ---
 
 ## 4. Cross-Decision Dependency Summary (`DEC-A01` & `DEC-J01`)
 
-| Pipeline Stage | Governing Decision(s) | Current Code State (`origin/main`) | Status & Remaining Blockers |
+| Pipeline Stage | Governing Decision(s) | Current Code State (`origin/main`) | What Remains Blocked (`PENDING`) |
 |---|---|---|---|
-| **1. Request & Asset Validation** | **`DEC-J01`** *(Owner Approved 2026-12-01)* | Permissive in [`schemas.py`](../../src/liquidation/schemas.py) (`max_drawdown` signed/unbounded; `tax_rate >= 0`; `rebalance_threshold >= 0`) | Policy recorded; schema enforcement deferred until scoring blockers (`DEC-B01`, `DEC-B02`, `alpha_i` recalibration) clear |
-| **2. Derived Variables & Normalization** | **`DEC-J01`** *(Owner Approved 2026-12-01)* | Pure formulas in [`calculations.py`](../../src/liquidation/calculations.py) and `prepare_factors` in [`factors.py`](../../src/liquidation/factors.py) (`RISK`, `TAX`, `OPPORTUNITY_COST` marked provisional) | Policy recorded; ETL conversion & recomputation deferred with implementation |
-| **3. Factor Weights & Regime/Urgency** | `DEC-B01`, `DEC-B02` *(PENDING)* | Neutral `FactorWeights` in [`weights.py`](../../src/liquidation/weights.py) (`>= 0`, no defaults) | **BLOCKED:** `DEC-B01` and `DEC-B02` remain **PENDING** |
-| **4. Base `SellScore` & Factor Contributions** | **`DEC-A01`** *(Owner Approved 2026-12-01)*, `DEC-B01`, `DEC-B02`, **`DEC-J01`** | Intentionally not implemented (`PolicyRegistry.require` raises `PolicyNotConfiguredError`) | **BLOCKED:** `DEC-A01` signs & `DEC-J01` units recorded, but **`DEC-B01`**, **`DEC-B02`**, and **`alpha_i`-band recalibration** remain **PENDING** |
-| **5. Intelligence Overlay & Rebalance Trigger** | `DEC-C01`, `DEC-D01` *(PENDING)*, **`DEC-J01`** (`rebalance_threshold`) | `clip_symmetric` helper only in [`scoring_utils.py`](../../src/liquidation/scoring_utils.py) | `DEC-C01`, `DEC-D01`, and `alpha_i`-band calibration remain **PENDING** |
-| **6. Override, Confidence & Explanation** | **`DEC-A01`**, `DEC-E01`, `DEC-H01`, `DEC-I01`, **`DEC-J01`** | `check_contribution_reconciliation` helper only in [`scoring_utils.py`](../../src/liquidation/scoring_utils.py) | `DEC-E01`, `DEC-H01`, `DEC-I01`, and Section 21A negative-contribution phrasing remain **PENDING** |
+| **1. Request & Asset Validation** | `DEC-J01` *(PENDING)* | Permissive in [`schemas.py`](../../src/liquidation/schemas.py) (`max_drawdown` signed/unbounded; `tax_rate >= 0`; `rebalance_threshold >= 0`) | Tightening unit/sign bounds or adding explicit ingress conversion policy |
+| **2. Derived Variables & Normalization** | `DEC-J01` *(PENDING)* | Pure formulas in [`calculations.py`](../../src/liquidation/calculations.py) and `prepare_factors` in [`factors.py`](../../src/liquidation/factors.py) (`RISK`, `TAX`, `OPPORTUNITY_COST` marked provisional) | Recomputing `FactorTable` from confirmed units/signs/horizons |
+| **3. Factor Weights & Regime/Urgency** | `DEC-B01`, `DEC-B02` *(PENDING)* *(plus `DEC-A01` weight-sign constraint)* | Neutral `FactorWeights` in [`weights.py`](../../src/liquidation/weights.py) (`>= 0`, no defaults) | Regime tables, `RISK_OFF` sum normalization, `w_E = 0` / `OC` handling |
+| **4. Base `SellScore` & Factor Contributions** | **`DEC-A01`**, `DEC-B01`, `DEC-B02`, **`DEC-J01`** *(all PENDING)* | Intentionally not implemented (`PolicyRegistry.require` raises `PolicyNotConfiguredError`) | Signed factor combination, contribution signs, `alpha_i` range alignment / calibration |
+| **5. Intelligence Overlay & Rebalance Trigger** | `DEC-C01`, `DEC-D01`, **`DEC-J01`** (`rebalance_threshold`) *(all PENDING)* | `clip_symmetric` helper only in [`scoring_utils.py`](../../src/liquidation/scoring_utils.py) | Context adjustments and Section 19 rebalance threshold comparison |
+| **6. Override, Confidence & Explanation** | **`DEC-A01`**, `DEC-E01`, `DEC-H01`, `DEC-I01`, **`DEC-J01`** *(all PENDING)* | `check_contribution_reconciliation` helper only in [`scoring_utils.py`](../../src/liquidation/scoring_utils.py) | `SingleScore`/`MultiScore` parity, `Reason_i` phrasing, `Confidence` scale parity |
 
 ---
 
-## 5. Decision Record & Remaining Blockers Before Implementation
+## 5. Explicit Human Decisions Still Required (Sign-Off Checklist)
 
 > [!IMPORTANT]
-> **Scoped Implementation Hold:** Although the Project Owner recorded policy approvals for `DEC-A01` and `DEC-J01` on `2026-12-01`, **no scoring code, schema tightening, or test modification is implemented in this PR** because **`DEC-B01`**, **`DEC-B02`**, and **Section 14 `alpha_i`-band numeric recalibration** remain unresolved blockers.
+> **No policy is approved in this document.** Both **`DEC-A01`** and **`DEC-J01`** remain **`PENDING`** and await explicit human approval recorded via the approval workflow in [`phase-2-stakeholder-decision-review.md`](phase-2-stakeholder-decision-review.md) before any `PolicyRegistry` implementation, schema tightening, or test parameterization may proceed.
 
-### Recorded Decision Log (`DEC-A01` & `DEC-J01`)
+### Proposed Candidate Package Summary (For Review Only — Not Selected or Approved)
 
-- **DEC-A01 Status:** **Project Owner Approved (2026-12-01)** — Interpretation A; higher `SellScore` means sell first; factor signs: `LIQUIDITY+`, `RISK+`, `TAX-`, `LOSS_PROBABILITY+`, `OPPORTUNITY_COST-`, `ADJUSTED_RETURN-`.
-  - *Approver & Date:* Project Owner (`2026-12-01`).
-  - *Co-Signatures:* None recorded in this PR (no Finance or Quantitative Research co-signature is claimed).
-  - *Open Follow-Up:* **Section 14 `alpha_i`-band numeric recalibration remains PENDING** (and Section 21A negative-contribution explanation wording remains to be finalized).
-- **DEC-J01 Status:** **Project Owner Approved (2026-12-01)** — Strict engine-boundary decimals: `max_drawdown` non-negative magnitude `[0, 1]` with upstream negative feeds converted by Data Engineering ETL; `tax_rate` and `rebalance_threshold` in `[0, 1]` with percentage-point values rejected at the engine boundary; `expected_return` and `volatility` annualized decimals on the same documented horizon across all asset types.
-  - *Approver & Date:* Project Owner (`2026-12-01`).
-  - *Co-Signatures:* None recorded in this PR (no Data Engineering, Finance, or Quantitative Research co-signature is claimed).
+- **Proposed `DEC-A01` Candidate (for User / Head of Quantitative Research / Finance review):** Adopt Interpretation A (`Higher SellScore -> sell first`; signs `LIQUIDITY+`, `RISK+`, `TAX-`, `LOSS_PROBABILITY+`, `OPPORTUNITY_COST-`, `ADJUSTED_RETURN-`), subject to explicit Section 14 `alpha_i`-band numeric recalibration and Section 21A negative-contribution explanation wording.
+- **Proposed `DEC-J01` Candidate (for User / Data Engineering / Finance / Quant review):** Enforce strict engine-boundary decimals (`max_drawdown` non-negative magnitude `[0, 1]` with upstream negative feeds converted by Data Engineering ETL; `tax_rate` and `rebalance_threshold` in `[0, 1]` with percentage-point values rejected at the engine boundary; `expected_return` and `volatility` as annualized decimals on the same documented horizon across all asset types).
 
-### Remaining Decisions & Blockers Still Required Before Scoring Code Implementation
+### Required Decisions for `DEC-A01` (Head of Quantitative Research + Finance)
 
-1. **`DEC-B01` (PENDING):** Market regime weight normalization (`RISK_OFF` weight sum `1.15` vs `1.00`).
-2. **`DEC-B02` (PENDING):** Urgency weight adjustment interaction with `RISK_OFF` (`w_E = 0.00` floor / residual `OC` return sensitivity).
-3. **Section 14 `alpha_i`-Band Numeric Recalibration (PENDING):** Confirm recalibrated `alpha_i` thresholds given Interpretation A's `[-0.40, +0.60]` `BaseSellScore` range under Section 7 base weights.
-4. **Remaining Phase 2 Decisions (`DEC-C01` through `DEC-I01`, PENDING):** Intelligence overlay interaction, real estate policy, single-asset override, safety caps/shortfall, churn ordering, confidence metric, and output contract.
-5. **Governance Transcription & Optional Functional Co-Sign-Off:** Transcribe recorded decisions into [`phase-2-business-decisions.md`](phase-2-business-decisions.md) / [`phase-2-stakeholder-decision-review.md`](phase-2-stakeholder-decision-review.md) in a follow-up update if required by `@aaryaakhandwani` / `@swayamtalreja` ([`.github/CODEOWNERS`](../../.github/CODEOWNERS)), and obtain any organizationally required Finance / Quant / Data Engineering co-signatures prior to production rollout.
+1. **Confirm `SellScore` Directionality:** Confirm whether higher `AdjSellScore` means higher sell attractiveness / sell first (Options A/B) or higher retention desirability (Option C).
+2. **Confirm All 6 Factor Signs $s_k \in \{+1, -1\}$:** Explicitly approve the sign for `TAX` and `OPPORTUNITY_COST` (proposed Interpretation A negative cost penalty vs. Option B positive) **and** confirm the signs for `LIQUIDITY`, `RISK`, `LOSS_PROBABILITY`, and `ADJUSTED_RETURN` (`RQ-A01-1`).
+3. **Resolve Spec Contradictions:** Confirm whether Section 15.1's `Tax_i_norm (asc)` tie-breaker governs over Section 11/21A's positive `Tax` term, and clarify how Section 23 (`CORE PRINCIPLE`) relates to Section 11.
+4. **Confirm Tax-Loss Harvesting Intent (`RQ-A01-2`):** If a positive `Tax` sign is desired for tax-loss harvesting, provide a separate specification revising `Tax_i = max(0, G_i) * T_i` (since Section 5 currently maps all losses to `0.0`).
+5. **Confirm Section 14 `alpha_i`-Band Recalibration & Section 21A Explanation Compatibility:** If Interpretation A is chosen (`BaseSellScore <= 0.60` in `NEUTRAL`), decide the recalibrated Section 14 `alpha_i` thresholds (or explicitly confirm `0.40`, `0.70`) and approve how negative contributions are rendered in `Reason_i`.
+6. **Reconcile Owner Authority:** Confirm whether `Head of Quantitative Research`, `Finance`, or joint sign-off is binding for `DEC-A01`.
+
+### Required Decisions for `DEC-J01` (Data Engineering + Finance, with Quant Input)
+
+7. **Confirm `max_drawdown` (`DD_i`) Convention, Bounds & ETL Ownership:** Confirm whether `DD_i` at the engine boundary is non-negative magnitude in `[0, 1]` with Data Engineering ETL converting negative upstream feeds (`RQ-J01-2`), or an alternative convention.
+8. **Confirm `tax_rate` (`T_i`) Unit & Bounds:** Confirm strict decimal fraction in `[0, 1]` (e.g., `0.15` for 15%), rejecting percentage-point values at the engine boundary with no silent `/ 100` heuristic.
+9. **Confirm `rebalance_threshold` Unit & Bounds:** Confirm strict decimal fraction in `[0, 1]` (e.g., `0.05` for 5 percentage points) matching `W_i` and `TargetWeight_i` `[0, 1]` bounds, rejecting percentage-point values at the engine boundary.
+10. **Confirm `expected_return` (`mu_i`) Horizon & `volatility` (`sigma_i`) Parity (`RQ-J01-1`):** Explicitly confirm whether both `expected_return` and `volatility` must be annualized decimals on the same documented horizon across all 7 `AssetType`s in `Risk = 0.5 * sigma_i + 0.5 * DD_i`.
+11. **Reconcile Owner Authority & Upstream Audit:** Confirm joint `Data Engineering` + `Finance` sign-off authority and provide the upstream feed unit audit across all asset types.
+
+### Blank Stakeholder Record (Do Not Prefill)
+
+- **DEC-A01 Status:** `PENDING` (`[ ] Approve  [ ] Reject  [ ] Defer`) | Approver(s) & Role(s): `________________` | Date: `________` | Evidence Ref: `________________`
+- **DEC-J01 Status:** `PENDING` (`[ ] Approve  [ ] Reject  [ ] Defer`) | Approver(s) & Role(s): `________________` | Date: `________` | Evidence Ref: `________________`
