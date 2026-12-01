@@ -11,7 +11,7 @@ decision encodes sign in the weights.
 from dataclasses import dataclass
 import math
 from types import MappingProxyType
-from typing import Mapping
+from typing import Any, Mapping
 
 from src.liquidation.exceptions import LiquidationValidationError
 from src.liquidation.factors import FactorName
@@ -55,6 +55,7 @@ def _validate_weights(weights: Mapping[FactorName, float]) -> dict[FactorName, f
         )
     return validated
 
+
 @dataclass(frozen=True)
 class FactorWeights:
     """Validated per-factor weights.
@@ -62,6 +63,11 @@ class FactorWeights:
     Validation runs on every construction path, including the direct dataclass
     constructor and ``dataclasses.replace``. :meth:`from_mapping` is the intended
     entry point.
+
+    Equality is by value over the weights. The hash is derived from the same
+    contents, so equal instances hash equally and instances can be used in sets
+    and as dict keys. ``copy``, ``deepcopy`` and ``pickle`` rebuild the instance
+    through the validating constructor.
     """
 
     _weights: Mapping[FactorName, float]
@@ -79,6 +85,13 @@ class FactorWeights:
                 or a non-positive total.
         """
         return cls(_weights=weights)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (type(self), (dict(self._weights),))
+
+    def __hash__(self) -> int:
+        return hash(frozenset(self._weights.items()))
+
     def __getitem__(self, name: FactorName) -> float:
         return self._weights[name]
 

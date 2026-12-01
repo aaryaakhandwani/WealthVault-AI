@@ -1,5 +1,6 @@
 """Tests for the unresolved-policy boundary (Phase 2 foundations, no policy values)."""
 
+import copy
 import inspect
 import pickle
 
@@ -197,3 +198,150 @@ class TestNoDefaultsGuards:
         banned = ("DEFAULT", "REGIME_WEIGHTS", "SIGN", "THRESHOLD")
         for name in dir(liquidation_pkg):
             assert not any(token in name.upper() for token in banned), name
+
+
+class TestPolicyRegistryCopyEqualityHash:
+    @staticmethod
+    def _registry():
+        return PolicyRegistry({DecisionId.DEC_A01: 1, DecisionId.DEC_H01: "conf"})
+
+    def test_copy_deepcopy_pickle_round_trip(self):
+        registry = self._registry()
+        for clone in (
+            copy.copy(registry),
+            copy.deepcopy(registry),
+            pickle.loads(pickle.dumps(registry)),
+        ):
+            assert isinstance(clone, PolicyRegistry)
+            assert clone == registry
+            assert hash(clone) == hash(registry)
+            assert clone.unresolved() == registry.unresolved()
+
+    def test_copy_stays_immutable_and_usable(self):
+        registry = self._registry()
+        for clone in (copy.copy(registry), copy.deepcopy(registry)):
+            assert clone is not registry
+            with pytest.raises(AttributeError):
+                clone._policies = {}  # type: ignore[misc]
+            with pytest.raises(AttributeError):
+                clone.extra = 1  # type: ignore[attr-defined]
+            with pytest.raises(TypeError):
+                clone.policies[DecisionId.DEC_B01] = 2  # type: ignore[index]
+            extended = clone.with_policy(DecisionId.DEC_B01, 2)
+            assert extended.require(DecisionId.DEC_B01) == 2
+            assert not clone.is_configured(DecisionId.DEC_B01)
+            assert not registry.is_configured(DecisionId.DEC_B01)
+
+    def test_deepcopy_copies_policy_objects_and_copy_shares_them(self):
+        policy = _DummyPolicy()
+        registry = PolicyRegistry({DecisionId.DEC_A01: policy})
+        assert copy.copy(registry).require(DecisionId.DEC_A01) is policy
+        assert copy.deepcopy(registry).require(DecisionId.DEC_A01) is not policy
+        assert isinstance(
+            pickle.loads(pickle.dumps(registry)).require(DecisionId.DEC_A01), _DummyPolicy
+        )
+
+    def test_empty_registry_round_trips(self):
+        registry = PolicyRegistry()
+        clone = pickle.loads(pickle.dumps(registry))
+        assert clone == registry
+        assert clone.unresolved() == tuple(DecisionId)
+
+    def test_equality_ignores_insertion_order(self):
+        a = PolicyRegistry({DecisionId.DEC_A01: 1, DecisionId.DEC_H01: "x"})
+        b = PolicyRegistry({DecisionId.DEC_H01: "x", DecisionId.DEC_A01: 1})
+        assert a == b
+        assert hash(a) == hash(b)
+        assert len({a, b}) == 1
+
+    def test_different_contents_are_unequal(self):
+        base = self._registry()
+        assert base != PolicyRegistry({DecisionId.DEC_A01: 1})
+        assert base != PolicyRegistry({DecisionId.DEC_A01: 2, DecisionId.DEC_H01: "conf"})
+        assert base != PolicyRegistry({DecisionId.DEC_A01: 1, DecisionId.DEC_B01: "conf"})
+        assert PolicyRegistry() != base
+
+    def test_equality_with_non_registry_is_false(self):
+        registry = self._registry()
+        assert registry != object()
+        assert registry != dict(registry.policies)
+        assert not (registry == None)  # noqa: E711
+
+    def test_policies_with_identity_equality_compare_by_identity(self):
+        policy = _DummyPolicy()
+        a = PolicyRegistry({DecisionId.DEC_A01: policy})
+        b = PolicyRegistry({DecisionId.DEC_A01: policy})
+        c = PolicyRegistry({DecisionId.DEC_A01: _DummyPolicy()})
+        assert a == b
+        assert hash(a) == hash(b)
+        assert a != c
+
+    def test_hash_raises_type_error_for_unhashable_policy(self):
+        registry = PolicyRegistry({DecisionId.DEC_A01: [1, 2]})
+        with pytest.raises(TypeError):
+            hash(registry)
+        with pytest.raises(TypeError):
+            {registry}
+        assert registry == PolicyRegistry({DecisionId.DEC_A01: [1, 2]})
+        assert copy.deepcopy(registry) == registry
+
+
+class TestRequireExpectedType:
+    def test_tuple_of_types_match_returns_policy(self):
+        registry = PolicyRegistry({DecisionId.DEC_A01: "text", DecisionId.DEC_B01: 5})
+        assert registry.require(DecisionId.DEC_A01, (int, str)) == "text"
+        assert registry.require(DecisionId.DEC_B01, (int, str)) == 5
+        assert registry.require(DecisionId.DEC_B01, (str, (int, float))) == 5
+
+    def test_tuple_of_types_mismatch_raises_validation_error(self):
+        registry = PolicyRegistry({DecisionId.DEC_A01: 1.5})
+        with pytest.raises(LiquidationValidationError) as excinfo:
+            registry.require(DecisionId.DEC_A01, (int, str))
+        message = str(excinfo.value)
+        assert "DEC-A01" in message
+        assert "int or str" in message
+        assert "float" in message
+
+    def test_single_type_mismatch_message_names_types(self):
+        registry = PolicyRegistry({DecisionId.DEC_A01: 1})
+        with pytest.raises(LiquidationValidationError, match="str, got int"):
+            registry.require(DecisionId.DEC_A01, str)
+
+    def test_none_means_no_type_check(self):
+        registry = PolicyRegistry({DecisionId.DEC_A01: 1})
+        assert registry.require(DecisionId.DEC_A01, None) == 1
+
+    def test_union_type_is_accepted(self):
+        registry = PolicyRegistry({DecisionId.DEC_A01: 1})
+        assert registry.require(DecisionId.DEC_A01, int | str) == 1
+        with pytest.raises(LiquidationValidationError):
+            registry.require(DecisionId.DEC_A01, float | str)
+
+    @pytest.mark.parametrize(
+        "bad",
+        [123, "int", [int], (), (int, "x"), (object, "x"), ((),), list[int], {int}],
+        ids=repr,
+    )
+    def test_invalid_expected_type_raises_validation_error(self, bad):
+        registry = PolicyRegistry({DecisionId.DEC_A01: 1})
+        with pytest.raises(LiquidationValidationError, match="expected_type"):
+            registry.require(DecisionId.DEC_A01, bad)
+
+    @pytest.mark.parametrize("bad", [123, "int", [int], (), (int, "x"), list[int]], ids=repr)
+    def test_invalid_expected_type_wins_over_unconfigured_decision(self, bad):
+        with pytest.raises(LiquidationValidationError, match="expected_type") as excinfo:
+            PolicyRegistry().require(DecisionId.DEC_A01, bad)
+        assert not isinstance(excinfo.value, PolicyNotConfiguredError)
+
+    def test_valid_tuple_does_not_mask_missing_policy(self):
+        with pytest.raises(PolicyNotConfiguredError):
+            PolicyRegistry().require(DecisionId.DEC_A01, (int, str))
+
+    def test_invalid_expected_type_error_does_not_leak_type_error(self):
+        registry = PolicyRegistry({DecisionId.DEC_A01: 1})
+        try:
+            registry.require(DecisionId.DEC_A01, 123)  # type: ignore[arg-type]
+        except LiquidationValidationError as exc:
+            assert exc.__cause__ is None
+        else:
+            pytest.fail("expected LiquidationValidationError")

@@ -1,5 +1,8 @@
 """Tests for factor preparation (Spec Sections 5 and 6), without signs or weights."""
 
+import copy
+import dataclasses
+import pickle
 from datetime import datetime, timezone
 
 import pytest
@@ -181,3 +184,72 @@ class TestPrepareFactors:
         solo = prepare_factors([make_asset("A", liquidity=0.2)])
         assert both.get("A").normalized[FactorName.LIQUIDITY] == 0.0
         assert solo.get("A").normalized[FactorName.LIQUIDITY] == 0.5
+
+
+class TestFactorTableCopyEqualityHash:
+    @staticmethod
+    def _table():
+        return prepare_factors(
+            [
+                full_asset("A", liquidity=0.2),
+                make_asset("B"),
+                full_asset("C", liquidity=0.9, volatility=0.4),
+            ]
+        )
+
+    def test_asset_factors_round_trips(self):
+        row = self._table().get("A")
+        for clone in (copy.copy(row), copy.deepcopy(row), pickle.loads(pickle.dumps(row))):
+            assert isinstance(clone, AssetFactors)
+            assert clone == row
+            assert hash(clone) == hash(row)
+
+    def test_factor_table_round_trips(self):
+        table = self._table()
+        for clone in (
+            copy.copy(table),
+            copy.deepcopy(table),
+            pickle.loads(pickle.dumps(table)),
+        ):
+            assert isinstance(clone, FactorTable)
+            assert clone == table
+            assert hash(clone) == hash(table)
+            assert clone.asset_ids == table.asset_ids
+
+    def test_deepcopy_is_independent_and_still_read_only(self):
+        table = self._table()
+        clone = copy.deepcopy(table)
+        assert clone is not table
+        assert clone.rows[0] is not table.rows[0]
+        assert clone.rows[0].raw is not table.rows[0].raw
+        with pytest.raises(TypeError):
+            clone.rows[0].raw[FactorName.TAX] = 1.0  # type: ignore[index]
+        with pytest.raises(TypeError):
+            clone.rows[0].normalized[FactorName.TAX] = 1.0  # type: ignore[index]
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            clone.rows[0].asset_id = "Z"  # type: ignore[misc]
+
+    def test_missing_raw_values_survive_round_trip(self):
+        row = self._table().get("B")
+        assert row.raw[FactorName.LIQUIDITY] is None
+        clone = pickle.loads(pickle.dumps(row))
+        assert clone.raw[FactorName.LIQUIDITY] is None
+        assert clone == row
+
+    def test_equality_is_by_value(self):
+        assert self._table() == self._table()
+        assert self._table() != prepare_factors([full_asset("A", liquidity=0.2)])
+        assert self._table().get("A") != self._table().get("C")
+        assert self._table() != object()
+
+    def test_hash_is_content_based_and_usable_in_sets(self):
+        a, b = self._table(), self._table()
+        assert a is not b
+        assert hash(a) == hash(b)
+        assert len({a, b}) == 1
+        assert self._table().get("A") in {self._table().get("A")}
+        assert {a: 1}[b] == 1
+
+    def test_reconstruction_keeps_row_order(self):
+        table = self._table()
+        assert pickle.loads(pickle.dumps(table)).asset_ids == ("A", "B", "C")
