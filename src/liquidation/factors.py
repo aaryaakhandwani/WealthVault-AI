@@ -12,7 +12,7 @@ intentionally not performed here.
 from dataclasses import dataclass
 from enum import Enum
 from types import MappingProxyType
-from typing import Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from src.liquidation.calculations import compute_derived_metrics
 from src.liquidation.exceptions import LiquidationValidationError
@@ -37,6 +37,10 @@ class AssetFactors:
 
     ``raw`` values are ``None`` when the underlying inputs are missing. ``normalized``
     values are in ``[0.0, 1.0]`` with missing values mapped to ``0.5``.
+
+    Equality is by value and the hash is derived from the same contents, so equal
+    instances hash equally. ``copy``, ``deepcopy`` and ``pickle`` rebuild the
+    instance through the constructor.
     """
 
     asset_id: str
@@ -47,10 +51,26 @@ class AssetFactors:
         object.__setattr__(self, "raw", MappingProxyType(dict(self.raw)))
         object.__setattr__(self, "normalized", MappingProxyType(dict(self.normalized)))
 
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (type(self), (self.asset_id, dict(self.raw), dict(self.normalized)))
+
+    def __hash__(self) -> int:
+        return hash(
+            (
+                self.asset_id,
+                frozenset(self.raw.items()),
+                frozenset(self.normalized.items()),
+            )
+        )
+
 
 @dataclass(frozen=True)
 class FactorTable:
-    """Ordered collection of ``AssetFactors`` rows."""
+    """Ordered collection of ``AssetFactors`` rows.
+
+    Equality and hashing are by value over the rows (the table is hashable
+    because every row is).
+    """
 
     rows: tuple[AssetFactors, ...]
 

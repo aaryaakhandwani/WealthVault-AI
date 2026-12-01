@@ -9,7 +9,7 @@ is defaulted or inferred.
 
 from enum import Enum
 from types import MappingProxyType
-from typing import Any, Mapping, Optional, Type, TypeVar
+from typing import Any, Mapping, Optional, Type, TypeVar, Union
 
 from src.liquidation.exceptions import (
     LiquidationValidationError,
@@ -17,6 +17,11 @@ from src.liquidation.exceptions import (
 )
 
 T = TypeVar("T")
+
+_INVALID_EXPECTED_TYPE = (
+    "expected_type must be a type or a non-empty tuple of types, as accepted by "
+    "isinstance."
+)
 
 
 class DecisionId(str, Enum):
@@ -52,11 +57,57 @@ DECISION_TOPICS: Mapping[DecisionId, str] = MappingProxyType(
 )
 
 
+_PROBE = object()
+
+
+def _is_instance(value: object, expected_type: Any) -> bool:
+    """``isinstance`` that reports an invalid ``expected_type`` as a validation error."""
+    try:
+        return isinstance(value, expected_type)
+    except TypeError:
+        raise LiquidationValidationError(_INVALID_EXPECTED_TYPE) from None
+
+
+def _validate_expected_type(expected_type: Any) -> None:
+    """Accept what ``isinstance`` accepts, but reject empty tuples and bad members.
+
+    Each tuple member is probed on its own because ``isinstance`` short-circuits on
+    the first matching member and would otherwise hide an invalid later member.
+    """
+    if isinstance(expected_type, tuple):
+        if not expected_type:
+            raise LiquidationValidationError(_INVALID_EXPECTED_TYPE)
+        for member in expected_type:
+            _validate_expected_type(member)
+        return
+    _is_instance(_PROBE, expected_type)
+
+
+def _describe_type(expected_type: Any) -> str:
+    """Readable name for a type, a tuple of types, or an object without ``__name__``."""
+    if isinstance(expected_type, tuple):
+        return " or ".join(_describe_type(member) for member in expected_type)
+    name = getattr(expected_type, "__name__", None)
+    return name if isinstance(name, str) else repr(expected_type)
+
+
 class PolicyRegistry:
     """Immutable container of caller-supplied policies keyed by ``DecisionId``.
 
     The registry has no defaults. An empty registry reports every decision as
     unresolved. Policy objects are opaque to this class.
+
+    Contract:
+
+    * Equality is by contents: two registries are equal when they hold equal
+      policies for the same decision ids, regardless of insertion order.
+    * The hash is derived from the contents, like a tuple's hash. It therefore
+      raises ``TypeError`` if any supplied policy object is unhashable. The
+      registry itself never mutates.
+    * ``copy.copy``, ``copy.deepcopy`` and ``pickle`` rebuild the registry through
+      the constructor. A shallow copy shares the policy objects; a deep copy
+      copies them. Pickling requires the policy objects to be picklable and should
+      only be used in-process or with trusted data.
     """
 
     __slots__ = ("_policies",)
@@ -82,6 +133,17 @@ class PolicyRegistry:
     def __delattr__(self, name: str) -> None:
         raise AttributeError("PolicyRegistry is immutable.")
 
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (type(self), (dict(self._policies),))
+
+    def __eq__(self, other: object) -> bool:
+        if other.__class__ is not self.__class__:
+            return NotImplemented
+        return dict(self._policies) == dict(other._policies)
+
+    def __hash__(self) -> int:
+        return hash(frozenset(self._policies.items()))
+
     @property
     def policies(self) -> Mapping[DecisionId, object]:
         """Read-only view of the configured policies."""
@@ -92,28 +154,38 @@ class PolicyRegistry:
         return decision_id in self._policies
 
     def require(
-        self, decision_id: DecisionId, expected_type: Optional[Type[T]] = None
+        self,
+        decision_id: DecisionId,
+        expected_type: Optional[Union[Type[T], tuple[Any, ...]]] = None,
     ) -> Any:
         """Return the configured policy or fail clearly.
 
+        ``expected_type`` may be a type or a non-empty tuple of types, with the
+        same meaning as in ``isinstance``. It is validated before the policy is
+        looked up, so an invalid value fails the same way whether or not the
+        decision is configured.
+
         Raises:
             PolicyNotConfiguredError: If no policy was supplied for ``decision_id``.
-            LiquidationValidationError: If ``expected_type`` is given and the policy
-                is not an instance of it.
+            LiquidationValidationError: If ``decision_id`` is not a ``DecisionId``,
+                ``expected_type`` is not a type or non-empty tuple of types, or the
+                policy is not an instance of ``expected_type``.
         """
         if not isinstance(decision_id, DecisionId):
             raise LiquidationValidationError(
                 f"decision_id must be a DecisionId member, got {decision_id!r}."
             )
+        if expected_type is not None:
+            _validate_expected_type(expected_type)
         if decision_id not in self._policies:
             raise PolicyNotConfiguredError(
                 decision_id.value, DECISION_TOPICS[decision_id]
             )
         policy = self._policies[decision_id]
-        if expected_type is not None and not isinstance(policy, expected_type):
+        if expected_type is not None and not _is_instance(policy, expected_type):
             raise LiquidationValidationError(
                 f"Policy for {decision_id.value} must be an instance of "
-                f"{expected_type.__name__}, got {type(policy).__name__}."
+                f"{_describe_type(expected_type)}, got {type(policy).__name__}."
             )
         return policy
 
