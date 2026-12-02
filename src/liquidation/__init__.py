@@ -1,19 +1,19 @@
-"""Smart Liquidation Engine — Phase 1 Foundation.
+"""Smart Liquidation Engine — Phase 1 & Phase 2 Implementation.
 
 Exposes validated input schemas, enumerations, pure derived-variable calculations,
-min-max normalization utilities, and domain exceptions.
-
-TODO (Phase 2 — pending Finance/Product sign-off; see docs/smart-liquidation/phase-1.md):
-    - Final SellScore formula and tax/opportunity-cost signs (Spec Sections 11 & 23).
-    - RISK_OFF weight sum normalization behavior (Spec Section 8).
-    - Final intelligence layer adjustments & real estate Option A vs Option B (Spec Section 12).
-    - Single-asset optimization score formula & override check (Spec Section 17).
-    - Multi-asset allocation, shortfall fallback, and safety constraints (Spec Sections 15-16).
-    - Churn control and stability check execution ordering (Spec Sections 13 & 18).
-    - Confidence score formulation (Spec Section 20).
-    - Final SELL / PARTIAL / HOLD decision & explanation output (Spec Section 21).
+min-max normalization utilities, policy-independent foundations, explicit Phase 2
+policy types, and the end-to-end SmartLiquidationEngine orchestrator.
 """
 
+from src.liquidation.allocation import (
+    AllocationOutcome,
+    EligibilityResult,
+    RebalanceEvaluation,
+    ScoredCandidate,
+    allocate_liquidation,
+    evaluate_eligibility_and_churn,
+    evaluate_rebalance_triggers,
+)
 from src.liquidation.calculations import (
     DerivedAssetMetrics,
     calculate_adjusted_return,
@@ -23,6 +23,16 @@ from src.liquidation.calculations import (
     calculate_tax,
     compute_derived_metrics,
 )
+from src.liquidation.engine import (
+    AssetAllocation,
+    AssetScoreResult,
+    HoldAllocation,
+    LiquidationAction,
+    LiquidationPlan,
+    LiquidationPlanStatus,
+    ShortfallWarning,
+    SmartLiquidationEngine,
+)
 from src.liquidation.enums import AssetClass, AssetType, MarketState
 from src.liquidation.exceptions import (
     LiquidationError,
@@ -31,6 +41,10 @@ from src.liquidation.exceptions import (
     NormalizationError,
     PendingDecisionLogicError,
     PolicyNotConfiguredError,
+)
+from src.liquidation.explainability import (
+    build_asset_explanation,
+    select_top_contributors,
 )
 from src.liquidation.factors import (
     AssetFactors,
@@ -43,11 +57,35 @@ from src.liquidation.normalization import (
     min_max_normalize,
     min_max_normalize_mapping,
 )
+from src.liquidation.policies import (
+    AlphaBandPolicy,
+    ChurnStabilityPolicy,
+    ConfidenceScorePolicy,
+    InputConventionPolicy,
+    IntelligenceOverlayPolicy,
+    OutputContractPolicy,
+    RealEstateStrategyPolicy,
+    SafetyAllocationPolicy,
+    SellScoreFormulaPolicy,
+    ShortfallBehavior,
+    SingleAssetOverridePolicy,
+    UrgencyWeightPolicy,
+    WeightNormalizationPolicy,
+    create_phase2_policy_registry,
+)
 from src.liquidation.policy import DECISION_TOPICS, DecisionId, PolicyRegistry
 from src.liquidation.schemas import (
     LiquidationRequest,
     PortfolioAsset,
     RebalanceInfo,
+)
+from src.liquidation.scoring import (
+    IntelligenceAdjustment,
+    compute_base_sell_score,
+    compute_confidence_score,
+    compute_intelligence_overlay,
+    evaluate_sell_fraction,
+    resolve_market_weights,
 )
 from src.liquidation.scoring_utils import (
     check_contribution_reconciliation,
@@ -56,27 +94,55 @@ from src.liquidation.scoring_utils import (
 from src.liquidation.weights import FactorWeights
 
 __all__ = [
+    "AllocationOutcome",
+    "AlphaBandPolicy",
+    "AssetAllocation",
     "AssetClass",
     "AssetFactors",
+    "AssetScoreResult",
     "AssetType",
+    "ChurnStabilityPolicy",
+    "ConfidenceScorePolicy",
     "DECISION_TOPICS",
     "DecisionId",
     "DerivedAssetMetrics",
+    "EligibilityResult",
     "FactorName",
     "FactorTable",
     "FactorWeights",
+    "HoldAllocation",
+    "InputConventionPolicy",
+    "IntelligenceAdjustment",
+    "IntelligenceOverlayPolicy",
+    "LiquidationAction",
     "LiquidationError",
+    "LiquidationPlan",
+    "LiquidationPlanStatus",
     "LiquidationRequest",
     "LiquidationValidationError",
     "MarketState",
     "NEUTRAL_NORMALIZED_VALUE",
     "NoEligibleAssetsError",
     "NormalizationError",
+    "OutputContractPolicy",
     "PendingDecisionLogicError",
     "PolicyNotConfiguredError",
     "PolicyRegistry",
     "PortfolioAsset",
+    "RealEstateStrategyPolicy",
+    "RebalanceEvaluation",
     "RebalanceInfo",
+    "SafetyAllocationPolicy",
+    "ScoredCandidate",
+    "SellScoreFormulaPolicy",
+    "ShortfallBehavior",
+    "ShortfallWarning",
+    "SingleAssetOverridePolicy",
+    "SmartLiquidationEngine",
+    "UrgencyWeightPolicy",
+    "WeightNormalizationPolicy",
+    "allocate_liquidation",
+    "build_asset_explanation",
     "calculate_adjusted_return",
     "calculate_gain",
     "calculate_opportunity_cost",
@@ -84,8 +150,17 @@ __all__ = [
     "calculate_tax",
     "check_contribution_reconciliation",
     "clip_symmetric",
+    "compute_base_sell_score",
+    "compute_confidence_score",
     "compute_derived_metrics",
+    "compute_intelligence_overlay",
+    "create_phase2_policy_registry",
+    "evaluate_eligibility_and_churn",
+    "evaluate_rebalance_triggers",
+    "evaluate_sell_fraction",
     "min_max_normalize",
     "min_max_normalize_mapping",
     "prepare_factors",
+    "resolve_market_weights",
+    "select_top_contributors",
 ]

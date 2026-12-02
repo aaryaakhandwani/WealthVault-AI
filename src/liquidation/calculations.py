@@ -3,22 +3,21 @@
 All functions in this module are pure: they perform no database calls, network I/O,
 or hidden state mutations.
 
-Units and Assumptions:
+Units and Assumptions (DEC-J01, 2026-12-02):
     - ``current_value`` (V) and ``purchase_value`` (P) are non-negative monetary amounts
       in a consistent portfolio currency.
     - ``gain`` (G), ``tax`` (Tax), and ``opportunity_cost`` (OC) are returned in the
       same currency unit as V and P.
-    - ``tax_rate`` (T) is required to be non-negative (``>= 0.0``). Whether external
-      callers supply decimals (``0.15``) or percentages is an unresolved convention;
-      ``calculate_tax`` applies ``max(0, G) * T`` directly without auto-converting
-      percentages to decimals. Losses incur zero tax by default (no tax credit).
-    - ``expected_return`` (mu) is a decimal expected return over a consistent horizon
-      across all assets (can be negative, zero, or positive).
+    - ``tax_rate`` (T) is a strict decimal fraction in ``[0.0, 1.0]``; percentage-point
+      values (``> 1.0``) are rejected without silent ``/ 100`` conversion. Losses
+      incur zero tax by default (no tax credit).
+    - ``expected_return`` (mu) is an annualized decimal expected return on a shared
+      documented horizon across all assets (can be negative, zero, or positive).
     - ``loss_probability`` (LP) is a decimal probability in ``[0.0, 1.0]``.
-    - ``volatility`` (sigma) is non-negative (``>= 0.0``). The sign and unit
-      convention for ``max_drawdown`` (DD) are unresolved in the v1.0 PDF;
-      ``calculate_risk`` keeps the exact formula ``0.5 * sigma + 0.5 * DD`` without
-      rejecting negative drawdowns or altering sign polarity.
+    - ``volatility`` (sigma) is a non-negative annualized decimal (``>= 0.0``).
+    - ``max_drawdown`` (DD) is a non-negative decimal magnitude in ``[0.0, 1.0]``;
+      negative upstream feeds must be converted by Data Engineering ETL prior to
+      calling ``calculate_risk``.
 """
 
 from dataclasses import dataclass
@@ -83,17 +82,17 @@ def calculate_tax(gain: float, tax_rate: float) -> float:
     """Compute tax on realized gain: ``Tax = max(0, G) * T``.
 
     No tax credit is applied to negative gains (losses) by default per Spec Section 5.
-    Does not auto-convert percentage values to decimals.
+    Rejects percentage-point inputs (> 1.0) per DEC-J01 without auto-conversion.
 
     Args:
         gain: Gain ``G`` in currency units (may be negative).
-        tax_rate: Non-negative effective tax rate ``T`` (>= 0.0).
+        tax_rate: Effective tax rate ``T`` as a decimal fraction in ``[0.0, 1.0]``.
 
     Returns:
         Non-negative tax liability in currency units.
     """
     g = _require_finite(gain, "gain")
-    t = _require_non_negative(tax_rate, "tax_rate")
+    t = _require_unit_interval(tax_rate, "tax_rate")
     return _ensure_finite_result(max(0.0, g) * t, "calculate_tax")
 
 
@@ -132,18 +131,18 @@ def calculate_adjusted_return(expected_return: float, loss_probability: float) -
 def calculate_risk(volatility: float, max_drawdown: float) -> float:
     """Compute composite asset risk: ``Risk = 0.5 * sigma + 0.5 * DD``.
 
-    Keeps the exact formula from Spec Section 5 without altering ``max_drawdown``
-    sign polarity (positive vs. negative drawdown convention is unresolved).
+    Enforces DEC-J01 engine-boundary convention: ``max_drawdown`` must be a
+    non-negative decimal magnitude in ``[0.0, 1.0]``.
 
     Args:
-        volatility: Volatility ``sigma`` (>= 0).
-        max_drawdown: Maximum drawdown ``DD`` (finite real number).
+        volatility: Volatility ``sigma`` (>= 0, annualized decimal).
+        max_drawdown: Maximum drawdown magnitude ``DD`` in ``[0.0, 1.0]``.
 
     Returns:
-        Equal-weighted composite risk on the same scale as inputs.
+        Equal-weighted composite risk on the decimal scale.
     """
     sigma = _require_non_negative(volatility, "volatility")
-    dd = _require_finite(max_drawdown, "max_drawdown")
+    dd = _require_unit_interval(max_drawdown, "max_drawdown")
     return _ensure_finite_result(0.5 * sigma + 0.5 * dd, "calculate_risk")
 
 

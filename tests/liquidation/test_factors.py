@@ -133,7 +133,7 @@ class TestPrepareFactors:
         ]
 
     def test_no_unit_conversion_or_sign_applied_to_raw_values(self):
-        asset = full_asset("A", tax_rate=15.0, max_drawdown=-0.3)
+        asset = full_asset("A", tax_rate=0.15, max_drawdown=0.3)
         row = prepare_factors([asset]).get("A")
         metrics = compute_derived_metrics(asset)
         assert row.raw[FactorName.TAX] == metrics.tax
