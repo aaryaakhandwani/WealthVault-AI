@@ -32,6 +32,13 @@ def validate_positive_int(value: object, *, field_name: str, minimum: int = 1) -
     return int(value)
 
 
+def validate_non_empty_string_key(key: object, *, container_name: str) -> str:
+    """Validate that a mapping key is a non-empty string."""
+    if not isinstance(key, str) or not key.strip():
+        raise RiskValidationError(f"{container_name} keys must be non-empty strings.")
+    return key
+
+
 def validate_float_sequence(
     values: Iterable[object],
     *,
@@ -41,8 +48,10 @@ def validate_float_sequence(
     non_negative: bool = False,
 ) -> list[float]:
     """Convert an iterable into a validated list of finite floats."""
-    if isinstance(values, (str, bytes)):
-        raise RiskValidationError(f"{field_name} must be a numeric sequence, not {type(values).__name__}.")
+    if isinstance(values, (str, bytes)) or not isinstance(values, Iterable):
+        raise RiskValidationError(
+            f"{field_name} must be a numeric sequence, got {type(values).__name__}."
+        )
 
     result: list[float] = []
     for idx, item in enumerate(values):

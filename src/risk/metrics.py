@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Optional, Sequence
+from typing import Iterable, Optional, Sequence
 
 from src.risk._validation import (
     canonical_zero,
@@ -220,7 +220,7 @@ def compute_historical_var_cvar(
         + fraction * (sorted_returns[upper_idx] - sorted_returns[lower_idx])
     )
 
-    tail = [val for val in sorted_returns if val <= var_return]
+    tail = [val for val in sorted_returns if val <= var_return] or [sorted_returns[0]]
     cvar_return = canonical_zero(sum(tail) / len(tail))
     return HistoricalVaRResult(
         confidence_level=conf,
@@ -251,6 +251,37 @@ def compute_volatility_clustering(returns: Sequence[float]) -> float:
     return canonical_zero(cov / math.sqrt(var_prev * var_curr))
 
 
+def _validate_positive_semidefinite(matrix: list[list[float]]) -> None:
+    """Verify a symmetric matrix is positive semi-definite via pivoted LDL^T."""
+    n = len(matrix)
+    work = [row[:] for row in matrix]
+    for k in range(n):
+        diag_values = [work[idx][idx] for idx in range(k, n)]
+        pivot_offset = max(range(len(diag_values)), key=lambda idx: diag_values[idx])
+        pivot_idx = k + pivot_offset
+        pivot = work[pivot_idx][pivot_idx]
+        if pivot < -_SYMMETRY_TOLERANCE:
+            raise RiskValidationError("correlation_matrix must be positive semi-definite.")
+        if pivot_idx != k:
+            work[k], work[pivot_idx] = work[pivot_idx], work[k]
+            for row in work:
+                row[k], row[pivot_idx] = row[pivot_idx], row[k]
+        if pivot <= _SYMMETRY_TOLERANCE:
+            # Semi-definite rank boundary: ensure remaining submatrix has no negative diagonals or non-zero couplings.
+            for i in range(k, n):
+                if work[i][i] < -_SYMMETRY_TOLERANCE:
+                    raise RiskValidationError("correlation_matrix must be positive semi-definite.")
+                if abs(work[k][i]) > math.sqrt(_SYMMETRY_TOLERANCE):
+                    raise RiskValidationError("correlation_matrix must be positive semi-definite.")
+            continue
+        for i in range(k + 1, n):
+            factor = work[i][k] / pivot
+            for j in range(i, n):
+                updated = work[i][j] - factor * work[k][j]
+                work[i][j] = updated
+                work[j][i] = updated
+
+
 def compute_diversification_score(
     weights: Sequence[float],
     correlation_matrix: Sequence[Sequence[float]],
@@ -269,13 +300,18 @@ def compute_diversification_score(
             f"weights must sum to 1.0 within {_WEIGHT_SUM_TOLERANCE}, got {weight_sum}."
         )
 
-    if len(correlation_matrix) != n:
+    if isinstance(correlation_matrix, (str, bytes)) or not isinstance(correlation_matrix, Iterable):
         raise RiskValidationError(
-            f"correlation_matrix row count ({len(correlation_matrix)}) must match weights ({n})."
+            "correlation_matrix must be a 2D sequence matching weights."
+        )
+    raw_rows = list(correlation_matrix)
+    if len(raw_rows) != n:
+        raise RiskValidationError(
+            f"correlation_matrix row count ({len(raw_rows)}) must match weights ({n})."
         )
 
     matrix: list[list[float]] = []
-    for row_idx, row in enumerate(correlation_matrix):
+    for row_idx, row in enumerate(raw_rows):
         validated_row = validate_float_sequence(
             row,
             field_name=f"correlation_matrix[{row_idx}]",
@@ -304,9 +340,11 @@ def compute_diversification_score(
                     f"[{j}][{i}]={matrix[j][i]}."
                 )
 
+    _validate_positive_semidefinite(matrix)
+
     weighted_corr = sum(
         validated_weights[i] * validated_weights[j] * matrix[i][j]
         for i in range(n)
         for j in range(n)
     )
-    return canonical_zero(1.0 - weighted_corr)
+    return canonical_zero(min(1.0, max(0.0, 1.0 - weighted_corr)))

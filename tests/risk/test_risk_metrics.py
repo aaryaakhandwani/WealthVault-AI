@@ -139,3 +139,21 @@ def test_diversification_score() -> None:
 
     with pytest.raises(RiskValidationError):
         compute_diversification_score([0.5, 0.5], [[0.9, 0.0], [0.0, 1.0]])
+
+    # Rank-1 singular PSD matrix is valid (all assets perfectly collinear)
+    assert compute_diversification_score([0.5, 0.5], [[1.0, 1.0], [1.0, 1.0]]) == pytest.approx(0.0)
+
+    # Symmetric unit-diagonal matrix in [-1, 1] that fails PSD must be rejected
+    non_psd = [
+        [1.0, 0.9, -0.9],
+        [0.9, 1.0, 0.9],
+        [-0.9, 0.9, 1.0],
+    ]
+    with pytest.raises(RiskValidationError, match="positive semi-definite"):
+        compute_diversification_score([0.4, 0.3, 0.3], non_psd)
+
+    # Non-iterable inputs raise RiskValidationError rather than TypeError
+    with pytest.raises(RiskValidationError):
+        compute_annualized_volatility(123)  # type: ignore[arg-type]
+    with pytest.raises(RiskValidationError):
+        compute_diversification_score([1.0], "1")  # type: ignore[arg-type]

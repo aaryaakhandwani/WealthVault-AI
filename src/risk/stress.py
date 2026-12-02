@@ -9,6 +9,7 @@ from src.risk._validation import (
     canonical_zero,
     validate_finite_number,
     validate_float_sequence,
+    validate_non_empty_string_key,
     validate_positive_int,
 )
 from src.risk.exceptions import RiskValidationError
@@ -76,13 +77,15 @@ def evaluate_crash_windows(
             "asset_returns and benchmark_returns must have equal length "
             f"({len(validated_asset)} != {len(validated_bench)})."
         )
+    if isinstance(windows, (str, bytes)) or not isinstance(windows, Sequence):
+        raise RiskValidationError("windows must be a sequence of (start, end) tuples.")
     if not windows:
         raise RiskValidationError("windows must contain at least one (start, end) tuple.")
 
     series_len = len(validated_asset)
     outcomes: list[CrashWindowOutcome] = []
     for idx, window in enumerate(windows):
-        if len(window) != 2:
+        if isinstance(window, (str, bytes)) or not isinstance(window, Sequence) or len(window) != 2:
             raise RiskValidationError(f"windows[{idx}] must be a (start, end) pair.")
         start = validate_positive_int(window[0], field_name=f"windows[{idx}][0]", minimum=0)
         end = validate_positive_int(window[1], field_name=f"windows[{idx}][1]", minimum=1)
@@ -140,41 +143,40 @@ def apply_portfolio_stress_shocks(
 
     Unlisted assets in `shock_fractions` default to a `0.0` shock.
     """
-    if not asset_values:
-        raise RiskValidationError("asset_values must contain at least one holding.")
+    if not isinstance(asset_values, Mapping) or not asset_values:
+        raise RiskValidationError("asset_values must be a non-empty mapping.")
+    if not isinstance(shock_fractions, Mapping):
+        raise RiskValidationError("shock_fractions must be a mapping.")
+
+    validated_shocks: dict[str, float] = {}
+    for shock_asset, raw_shock in shock_fractions.items():
+        key = validate_non_empty_string_key(shock_asset, container_name="shock_fractions")
+        shock = validate_finite_number(
+            raw_shock,
+            field_name=f"shock_fractions[{key!r}]",
+        )
+        if shock < -1.0:
+            raise RiskValidationError(
+                f"shock_fractions[{key!r}] cannot be < -1.0, got {shock}."
+            )
+        validated_shocks[key] = shock
 
     pre_total = 0.0
     post_total = 0.0
     stressed_values: dict[str, float] = {}
 
-    for asset_id, raw_value in asset_values.items():
-        if not isinstance(asset_id, str) or not asset_id.strip():
-            raise RiskValidationError("asset_values keys must be non-empty strings.")
+    for raw_asset_id, raw_value in asset_values.items():
+        asset_id = validate_non_empty_string_key(raw_asset_id, container_name="asset_values")
         value = validate_finite_number(raw_value, field_name=f"asset_values[{asset_id!r}]")
         if value < 0.0:
             raise RiskValidationError(
                 f"asset_values[{asset_id!r}] must be >= 0, got {value}."
             )
-        raw_shock = shock_fractions.get(asset_id, 0.0)
-        shock = validate_finite_number(
-            raw_shock,
-            field_name=f"shock_fractions[{asset_id!r}]",
-        )
-        if shock < -1.0:
-            raise RiskValidationError(
-                f"shock_fractions[{asset_id!r}] cannot be < -1.0, got {shock}."
-            )
-
+        shock = validated_shocks.get(asset_id, 0.0)
         post_val = canonical_zero(value * (1.0 + shock))
         stressed_values[asset_id] = post_val
         pre_total += value
         post_total += post_val
-
-    for shock_asset, raw_shock in shock_fractions.items():
-        validate_finite_number(
-            raw_shock,
-            field_name=f"shock_fractions[{shock_asset!r}]",
-        )
 
     if pre_total <= 0.0:
         raise RiskValidationError("Total pre-stress portfolio value must be > 0.")

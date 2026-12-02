@@ -150,6 +150,12 @@ def test_apply_portfolio_stress_shocks() -> None:
         apply_portfolio_stress_shocks({"EQUITY": -100.0}, {"EQUITY": -0.10})
     with pytest.raises(RiskValidationError):
         apply_portfolio_stress_shocks({}, {})
+    with pytest.raises(RiskValidationError):
+        apply_portfolio_stress_shocks({"EQUITY": 100.0}, {"UNKNOWN": -1.5})
+    with pytest.raises(RiskValidationError):
+        apply_portfolio_stress_shocks({"EQUITY": 100.0}, None)  # type: ignore[arg-type]
+    with pytest.raises(RiskValidationError):
+        evaluate_crash_windows([0.01, -0.02], [0.01, -0.02], windows=[123])  # type: ignore[list-item]
 
 
 def test_end_to_end_risk_pipeline_integration() -> None:
