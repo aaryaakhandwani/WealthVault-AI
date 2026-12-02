@@ -93,6 +93,8 @@ class IncomeStatementInputs(_StrictModel):
     other_operating_income: OptionalFiniteFloat = None
     total_operating_revenue: OptionalFiniteFloat = None
     cost_of_goods_sold: OptionalFiniteFloat = None
+    credit_sales: OptionalFiniteFloat = None
+    credit_purchases: OptionalFiniteFloat = None
     employee_benefit_expense: OptionalFiniteFloat = None
     other_operating_expenses: OptionalFiniteFloat = None
     depreciation_amortisation: OptionalFiniteFloat = None
@@ -162,11 +164,14 @@ class MarketDataInputs(_StrictModel):
 
 
 class FinancialPolicyConfig(_StrictModel):
-    """Configurable tolerances and provisional screening bands (Sections 02.3, 04.5, 05.8)."""
+    """Configurable tolerances and provisional screening bands (Sections 02.3, 03.8, 04.5, 05.8, 08.5)."""
 
     balance_sheet_rel_tolerance: FiniteFloat = Field(default=0.005, ge=0.0, le=0.2)
     balance_sheet_abs_tolerance_cr: FiniteFloat = Field(default=0.5, ge=0.0)
     ebitda_disagreement_rel_tolerance: FiniteFloat = Field(default=0.02, ge=0.0, le=0.5)
+    plausible_tax_rate_min: FiniteFloat = Field(default=0.0, ge=0.0, le=0.5)
+    plausible_tax_rate_max: FiniteFloat = Field(default=0.50, ge=0.1, le=0.9)
+    normalized_tax_rate: OptionalFiniteFloat = Field(default=None, ge=0.0, le=0.6)
     current_ratio_low: FiniteFloat = Field(default=1.0, gt=0.0)
     current_ratio_review: FiniteFloat = Field(default=1.5, gt=0.0)
     quick_ratio_low: FiniteFloat = Field(default=0.75, gt=0.0)
@@ -176,6 +181,31 @@ class FinancialPolicyConfig(_StrictModel):
     interest_coverage_low: FiniteFloat = Field(default=2.0, gt=0.0)
     debt_to_equity_elevated: FiniteFloat = Field(default=1.0, gt=0.0)
     debt_to_assets_pct_elevated: FiniteFloat = Field(default=50.0, gt=0.0)
+    margin_compression_pp_threshold: FiniteFloat = Field(default=2.0, gt=0.0)
+    receivables_days_deterioration_threshold: FiniteFloat = Field(default=10.0, gt=0.0)
+    debt_growth_excess_pct_threshold: FiniteFloat = Field(default=15.0, gt=0.0)
+
+
+class AnnualRevenuePoint(_StrictModel):
+    """Annual revenue observation for multi-year CAGR and consistency analysis (Section 08.2, 08.4)."""
+
+    fiscal_year_end: date
+    revenue: OptionalFiniteFloat = None
+    comparability_discontinuity: bool = False
+
+
+class RevenueConsistencySummary(_StrictModel):
+    """Multi-year revenue growth consistency and completeness output (Section 08.4)."""
+
+    revenue_growth_yoy_series: list[OptionalFiniteFloat] = Field(default_factory=list)
+    revenue_cagr_3y_pct: OptionalFiniteFloat = None
+    revenue_cagr_5y_pct: OptionalFiniteFloat = None
+    revenue_positive_growth_years: int = 0
+    revenue_negative_growth_years: int = 0
+    revenue_growth_volatility: OptionalFiniteFloat = None
+    revenue_series_completeness_pct: OptionalFiniteFloat = None
+    comparability_flag: bool = False
+    validity_status: ValidityStatus = ValidityStatus.VALID
 
 
 class ValidationIssue(_StrictModel):
@@ -229,6 +259,8 @@ class FinancialAnalysisRequest(_StrictModel):
     previous_metadata: Optional[StatementPeriodMetadata] = None
     previous_balance_sheet: Optional[BalanceSheetInputs] = None
     previous_income_statement: Optional[IncomeStatementInputs] = None
+    previous_cash_flow: Optional[CashFlowInputs] = None
+    historical_annual_revenues: Optional[list[AnnualRevenuePoint]] = None
     market_data: Optional[MarketDataInputs] = None
     include_lease_liabilities_in_debt: bool = True
     policy: FinancialPolicyConfig = Field(default_factory=FinancialPolicyConfig)
@@ -263,3 +295,6 @@ class FinancialAnalysisResponse(_StrictModel):
     leverage: dict[str, FinancialMetricOutput] = Field(default_factory=dict)
     cash_flow: dict[str, FinancialMetricOutput] = Field(default_factory=dict)
     valuation: dict[str, FinancialMetricOutput] = Field(default_factory=dict)
+    efficiency: dict[str, FinancialMetricOutput] = Field(default_factory=dict)
+    growth: dict[str, FinancialMetricOutput] = Field(default_factory=dict)
+    revenue_consistency: Optional[RevenueConsistencySummary] = None

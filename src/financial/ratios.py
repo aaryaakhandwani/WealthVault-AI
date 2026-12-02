@@ -6,7 +6,12 @@ from typing import Optional
 
 from src.financial.enums import IssueSeverity, PeriodType, ProfitabilityTrendLabel, ValidityStatus
 from src.financial.normalization import NormalizedFinancialContext
-from src.financial.schemas import FinancialMetricOutput, ValidationIssue
+from src.financial.schemas import (
+    BalanceSheetInputs,
+    FinancialMetricOutput,
+    FinancialPolicyConfig,
+    ValidationIssue,
+)
 
 
 def _clean_zero(value: float) -> float:
@@ -621,8 +626,11 @@ def compute_liquidity_metrics(
     return metrics, issues
 
 
-def _resolve_gross_debt(
-    ctx: NormalizedFinancialContext,
+def resolve_gross_debt_for_balance_sheet(
+    bs: BalanceSheetInputs,
+    *,
+    include_leases: bool,
+    policy: FinancialPolicyConfig,
 ) -> tuple[
     Optional[float],
     Optional[float],
@@ -632,7 +640,6 @@ def _resolve_gross_debt(
     list[ValidationIssue],
 ]:
     """Resolve mutually exclusive gross debt excluding & including leases (Section 05.1)."""
-    bs = ctx.balance
     issues: list[ValidationIssue] = []
 
     borrow_parts = [
@@ -645,8 +652,8 @@ def _resolve_gross_debt(
 
     if component_ex_leases is not None and bs.total_borrowings_reported is not None:
         tolerance = max(
-            ctx.request.policy.balance_sheet_abs_tolerance_cr,
-            ctx.request.policy.balance_sheet_rel_tolerance * max(abs(bs.total_borrowings_reported), 1.0),
+            policy.balance_sheet_abs_tolerance_cr,
+            policy.balance_sheet_rel_tolerance * max(abs(bs.total_borrowings_reported), 1.0),
         )
         diff = abs(bs.total_borrowings_reported - component_ex_leases)
         if diff > tolerance:
@@ -683,7 +690,7 @@ def _resolve_gross_debt(
     else:
         gross_inc_leases = gross_ex_leases
 
-    if ctx.request.include_lease_liabilities_in_debt:
+    if include_leases:
         definition = "GROSS_DEBT_INCLUDING_LEASES"
         selected = gross_inc_leases
     else:
@@ -694,6 +701,39 @@ def _resolve_gross_debt(
         ValidityStatus.VALID if selected is not None else ValidityStatus.MISSING_INPUT
     )
     return gross_ex_leases, gross_inc_leases, selected, definition, status, issues
+
+
+def resolve_unrestricted_cash(
+    bs: BalanceSheetInputs,
+) -> tuple[Optional[float], ValidityStatus, list[ValidationIssue]]:
+    """Compute eligible unrestricted cash while flagging excess restricted balances (Section 05.2)."""
+    if bs.cash_and_cash_equivalents is None:
+        return None, ValidityStatus.MISSING_INPUT, []
+    other_bank = bs.bank_balances_other_than_cash or 0.0
+    restricted = bs.restricted_cash_or_margin_money or 0.0
+    unrestricted = bs.cash_and_cash_equivalents + other_bank - restricted
+    if restricted > bs.cash_and_cash_equivalents + max(0.0, other_bank):
+        return (
+            unrestricted,
+            ValidityStatus.OUTLIER_REVIEW,
+            [
+                ValidationIssue(
+                    code="RESTRICTED_CASH_EXCEEDS_TOTAL_CASH",
+                    status=ValidityStatus.OUTLIER_REVIEW,
+                    severity=IssueSeverity.HIGH,
+                    message=(
+                        f"restricted_cash_or_margin_money ({restricted:.4f}) exceeds cash + bank "
+                        f"balances ({bs.cash_and_cash_equivalents + max(0.0, other_bank):.4f})."
+                    ),
+                    field_names=[
+                        "balance_sheet.cash_and_cash_equivalents",
+                        "balance_sheet.restricted_cash_or_margin_money",
+                    ],
+                    observed_value=unrestricted,
+                )
+            ],
+        )
+    return unrestricted, ValidityStatus.VALID, []
 
 
 def compute_leverage_metrics(
@@ -719,7 +759,11 @@ def compute_leverage_metrics(
         debt_definition,
         debt_status,
         debt_issues,
-    ) = _resolve_gross_debt(ctx)
+    ) = resolve_gross_debt_for_balance_sheet(
+        bs,
+        include_leases=ctx.request.include_lease_liabilities_in_debt,
+        policy=policy,
+    )
     issues.extend(debt_issues)
 
     metrics["gross_debt_excluding_leases"] = _metric(
@@ -737,31 +781,8 @@ def compute_leverage_metrics(
         issues=debt_issues,
     )
 
-    # Eligible unrestricted cash (Section 05.2)
-    unrestricted_cash: Optional[float] = None
-    cash_status = ValidityStatus.VALID
-    if bs.cash_and_cash_equivalents is not None:
-        other_bank = bs.bank_balances_other_than_cash or 0.0
-        restricted = bs.restricted_cash_or_margin_money or 0.0
-        unrestricted_cash = bs.cash_and_cash_equivalents + other_bank - restricted
-        if restricted > bs.cash_and_cash_equivalents + max(0.0, other_bank):
-            cash_status = ValidityStatus.OUTLIER_REVIEW
-            issues.append(
-                ValidationIssue(
-                    code="RESTRICTED_CASH_EXCEEDS_TOTAL_CASH",
-                    status=ValidityStatus.OUTLIER_REVIEW,
-                    severity=IssueSeverity.HIGH,
-                    message=(
-                        f"restricted_cash_or_margin_money ({restricted:.4f}) exceeds cash + bank "
-                        f"balances ({bs.cash_and_cash_equivalents + max(0.0, other_bank):.4f})."
-                    ),
-                    field_names=[
-                        "balance_sheet.cash_and_cash_equivalents",
-                        "balance_sheet.restricted_cash_or_margin_money",
-                    ],
-                    observed_value=unrestricted_cash,
-                )
-            )
+    unrestricted_cash, cash_status, cash_issues = resolve_unrestricted_cash(bs)
+    issues.extend(cash_issues)
 
     net_debt: Optional[float] = None
     if selected_debt is not None and unrestricted_cash is not None:

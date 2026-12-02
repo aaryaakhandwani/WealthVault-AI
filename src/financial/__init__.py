@@ -18,6 +18,7 @@ from src.financial.normalization import (
     run_data_quality_checks,
 )
 from src.financial.schemas import (
+    AnnualRevenuePoint,
     BalanceSheetInputs,
     CashFlowInputs,
     FinancialAnalysisRequest,
@@ -27,11 +28,13 @@ from src.financial.schemas import (
     IncomeStatementInputs,
     MarketDataInputs,
     MonetaryNormalizationRecord,
+    RevenueConsistencySummary,
     StatementPeriodMetadata,
     ValidationIssue,
 )
 
 __all__ = [
+    "AnnualRevenuePoint",
     "BalanceSheetInputs",
     "CashFlowInputs",
     "CompanySectorType",
@@ -48,6 +51,7 @@ __all__ = [
     "NormalizedFinancialContext",
     "PeriodType",
     "ProfitabilityTrendLabel",
+    "RevenueConsistencySummary",
     "StatementBasis",
     "StatementPeriodMetadata",
     "UnitScale",

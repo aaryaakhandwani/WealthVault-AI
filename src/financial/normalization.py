@@ -37,10 +37,12 @@ class NormalizedFinancialContext:
     cash_flow: Optional[CashFlowInputs]
     prev_income: Optional[IncomeStatementInputs]
     prev_balance: Optional[BalanceSheetInputs]
+    prev_cash_flow: Optional[CashFlowInputs]
     unit_status: ValidityStatus
     prev_basis_compatible: bool
     prev_period_compatible: bool
     normalized_market_cap_cr: Optional[float]
+    normalized_annual_revenues: Optional[list[tuple[object, Optional[float], bool]]] = None
     normalization_records: list[MonetaryNormalizationRecord] = field(default_factory=list)
     validation_issues: list[ValidationIssue] = field(default_factory=list)
 
@@ -354,6 +356,7 @@ def normalize_financial_inputs(request: FinancialAnalysisRequest) -> NormalizedF
     has_previous_data = (
         request.previous_income_statement is not None
         or request.previous_balance_sheet is not None
+        or request.previous_cash_flow is not None
     )
     if has_previous_data and request.previous_metadata is None:
         issues.append(
@@ -392,6 +395,42 @@ def normalize_financial_inputs(request: FinancialAnalysisRequest) -> NormalizedF
         if prev_bs_unit == ValidityStatus.UNIT_MISMATCH:
             unit_status = ValidityStatus.UNIT_MISMATCH
         prev_bs = BalanceSheetInputs(**prev_bs_dict)
+
+    prev_cf: Optional[CashFlowInputs] = None
+    if request.previous_cash_flow is not None:
+        prev_cf_dict, prev_cf_unit = _normalize_model_fields(
+            "previous_cash_flow", request.previous_cash_flow, prev_meta, records
+        )
+        if prev_cf_unit == ValidityStatus.UNIT_MISMATCH:
+            unit_status = ValidityStatus.UNIT_MISMATCH
+        prev_cf = CashFlowInputs(**prev_cf_dict)
+
+    norm_annual_revs: Optional[list[tuple[object, Optional[float], bool]]] = None
+    if request.historical_annual_revenues is not None:
+        norm_annual_revs = []
+        for idx, pt in enumerate(request.historical_annual_revenues):
+            conv_rev, rev_status, rev_method = normalize_monetary_value(
+                pt.revenue,
+                unit_scale=request.current_metadata.unit_scale,
+                currency=request.current_metadata.currency,
+                fx_rate_to_inr=request.current_metadata.fx_rate_to_inr,
+            )
+            if rev_status == ValidityStatus.UNIT_MISMATCH:
+                unit_status = ValidityStatus.UNIT_MISMATCH
+            if pt.revenue is not None:
+                records.append(
+                    MonetaryNormalizationRecord(
+                        statement_section="historical_annual_revenues",
+                        metric_name=f"revenue[{idx}]",
+                        raw_value=pt.revenue,
+                        raw_unit_scale=request.current_metadata.unit_scale,
+                        raw_currency=request.current_metadata.currency,
+                        normalized_value_inr_crore=conv_rev,
+                        normalization_method=rev_method,
+                        validity_status=rev_status,
+                    )
+                )
+            norm_annual_revs.append((pt.fiscal_year_end, conv_rev, pt.comparability_discontinuity))
 
     norm_income = IncomeStatementInputs(**inc_dict)
     norm_balance = BalanceSheetInputs(**bs_dict)
@@ -458,10 +497,12 @@ def normalize_financial_inputs(request: FinancialAnalysisRequest) -> NormalizedF
         cash_flow=norm_cf,
         prev_income=prev_inc,
         prev_balance=prev_bs,
+        prev_cash_flow=prev_cf,
         unit_status=unit_status,
         prev_basis_compatible=basis_ok,
         prev_period_compatible=period_ok,
         normalized_market_cap_cr=norm_market_cap,
+        normalized_annual_revenues=norm_annual_revs,
         normalization_records=records,
         validation_issues=issues,
     )
