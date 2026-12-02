@@ -36,6 +36,8 @@ from src.liquidation.scoring import (
     compute_base_sell_score,
     compute_confidence_score,
     compute_intelligence_overlay,
+    compute_score_bounds,
+    diagnose_alpha_calibration,
     evaluate_sell_fraction,
     resolve_market_weights,
 )
@@ -133,6 +135,7 @@ class LiquidationPlan(BaseModel):
     rebalance_triggered_assets: tuple[str, ...] = ()
     rebalance_triggered_classes: tuple[AssetClass, ...] = ()
     safety_warnings: tuple[str, ...] = ()
+    calibration_warnings: tuple[str, ...] = ()
     allocations: tuple[AssetAllocation, ...] = ()
     holds: tuple[HoldAllocation, ...] = ()
     scores: tuple[AssetScoreResult, ...] = ()
@@ -224,6 +227,20 @@ class SmartLiquidationEngine:
         applied_weights_dict = {
             name.value: weights[name] for name in FactorName
         }
+        bounds = compute_score_bounds(
+            weights,
+            self._formula_policy,
+            request.market_state,
+            request.urgency_days,
+            self._overlay_policy,
+            self._real_estate_policy,
+        )
+        calibration_diag = diagnose_alpha_calibration(
+            self._safety_policy.alpha_bands,
+            bounds,
+            request.market_state,
+            request.urgency_days,
+        )
 
         total_portfolio = math.fsum(a.current_value for a in request.assets)
         rebalance_eval = evaluate_rebalance_triggers(request, total_portfolio)
@@ -276,6 +293,7 @@ class SmartLiquidationEngine:
                 applied_weights=applied_weights_dict,
                 rebalance_triggered_assets=rebalance_eval.triggered_assets,
                 rebalance_triggered_classes=rebalance_eval.triggered_classes,
+                calibration_warnings=calibration_diag.warnings,
                 holds=holds,
             )
 
@@ -486,6 +504,7 @@ class SmartLiquidationEngine:
             rebalance_triggered_assets=rebalance_eval.triggered_assets,
             rebalance_triggered_classes=rebalance_eval.triggered_classes,
             safety_warnings=allocation_outcome.safety_warnings,
+            calibration_warnings=calibration_diag.warnings,
             allocations=tuple(allocations),
             holds=tuple(hold_rows),
             scores=tuple(score_results),

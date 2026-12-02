@@ -242,17 +242,20 @@ class AlphaBandPolicy:
             raise LiquidationValidationError(
                 "mid_score_cutoff must be <= high_score_cutoff."
             )
+        hi_frac = _require_unit_float(self.high_fraction, "high_fraction")
+        mid_frac = _require_unit_float(self.mid_fraction, "mid_fraction")
+        low_frac = _require_unit_float(self.low_fraction, "low_fraction")
+        if not (low_frac <= mid_frac <= hi_frac):
+            raise LiquidationValidationError(
+                "Alpha fractions must be non-decreasing: low_fraction <= mid_fraction <= high_fraction."
+            )
+        if hi_frac <= 0.0:
+            raise LiquidationValidationError("high_fraction must be > 0.0.")
         object.__setattr__(self, "high_score_cutoff", hi)
         object.__setattr__(self, "mid_score_cutoff", mid)
-        object.__setattr__(
-            self, "high_fraction", _require_unit_float(self.high_fraction, "high_fraction")
-        )
-        object.__setattr__(
-            self, "mid_fraction", _require_unit_float(self.mid_fraction, "mid_fraction")
-        )
-        object.__setattr__(
-            self, "low_fraction", _require_unit_float(self.low_fraction, "low_fraction")
-        )
+        object.__setattr__(self, "high_fraction", hi_frac)
+        object.__setattr__(self, "mid_fraction", mid_frac)
+        object.__setattr__(self, "low_fraction", low_frac)
 
 
 @dataclass(frozen=True)
