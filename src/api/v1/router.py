@@ -1,5 +1,7 @@
 from fastapi import APIRouter
-from src.api.v1.endpoints import health
+
+from src.api.v1.endpoints import financial, health
 
 api_router = APIRouter()
 api_router.include_router(health.router)
+api_router.include_router(financial.router)
