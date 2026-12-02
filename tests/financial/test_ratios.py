@@ -259,3 +259,59 @@ def test_restricted_cash_exceeds_cash_and_inferred_previous_metadata_flags() -> 
     assert "RESTRICTED_CASH_EXCEEDS_TOTAL_CASH" in codes
     assert "PREVIOUS_METADATA_ASSUMED_FROM_CURRENT" in codes
     assert res.leverage["net_debt"].validity_status == ValidityStatus.OUTLIER_REVIEW
+
+
+def test_market_cap_cross_check_non_positive_cap_and_quarterly_valuation_guard() -> None:
+    # 1. Negative reported market cap -> INVALID_INPUT
+    bad_cap_req = FinancialAnalysisRequest(
+        company_id="BADCAP",
+        current_metadata=_meta(unit_scale=UnitScale.CRORES),
+        income_statement=IncomeStatementInputs(profit_attributable_to_parent=10.0),
+        market_data=MarketDataInputs(market_cap_reported=-100.0),
+    )
+    bad_cap_res = analyze_company_financials(bad_cap_req)
+    assert bad_cap_res.valuation["market_cap"].validity_status == ValidityStatus.INVALID_INPUT
+    assert any(i.code == "NON_POSITIVE_MARKET_CAP" for i in bad_cap_res.validation_issues)
+
+    # 2. Reported mcap vs price*shares mismatch + QUARTERLY period warning
+    q_meta = StatementPeriodMetadata(
+        period_start=date(2026, 1, 1),
+        period_end=date(2026, 3, 31),
+        period_type=PeriodType.QUARTERLY,
+        statement_basis=StatementBasis.CONSOLIDATED,
+        currency="INR",
+        unit_scale=UnitScale.CRORES,
+        source_type="EXCHANGE_FILING",
+        source_reference="Q4-FY26",
+    )
+    mismatch_req = FinancialAnalysisRequest(
+        company_id="MISMATCH",
+        current_metadata=q_meta,
+        income_statement=IncomeStatementInputs(
+            total_operating_revenue=100.0,
+            profit_attributable_to_parent=10.0,
+        ),
+        market_data=MarketDataInputs(
+            market_cap_reported=500.0,
+            market_price=200.0,
+            shares_outstanding_basic=10_000_000.0,  # 200 Cr vs 500 Cr reported
+        ),
+    )
+    mismatch_res = analyze_company_financials(mismatch_req)
+    codes = {i.code for i in mismatch_res.validation_issues}
+    assert "MARKET_CAP_VS_PRICE_SHARES_MISMATCH" in codes
+    assert mismatch_res.valuation["market_cap"].validity_status == ValidityStatus.OUTLIER_REVIEW
+
+    # 3. Clean QUARTERLY flow valuation gets LOW_CONFIDENCE warning
+    q_req = FinancialAnalysisRequest(
+        company_id="QCO",
+        current_metadata=q_meta,
+        income_statement=IncomeStatementInputs(
+            total_operating_revenue=100.0,
+            profit_attributable_to_parent=10.0,
+        ),
+        market_data=MarketDataInputs(market_cap_reported=500.0),
+    )
+    q_res = analyze_company_financials(q_req)
+    assert any(i.code == "QUARTERLY_FLOW_USED_IN_VALUATION" for i in q_res.validation_issues)
+    assert q_res.valuation["pe_ratio"].validity_status == ValidityStatus.LOW_CONFIDENCE

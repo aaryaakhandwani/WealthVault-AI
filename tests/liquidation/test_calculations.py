@@ -44,8 +44,12 @@ class TestDerivedCalculations:
         assert calculate_tax(0.0, 0.20) == pytest.approx(0.0)
         assert calculate_tax(-15_000.0, 0.30) == pytest.approx(0.0)
 
-    def test_calculate_tax_does_not_auto_convert_or_cap_unconfirmed_units(self):
-        assert calculate_tax(1_000.0, 15.0) == pytest.approx(15_000.0)
+    def test_calculate_tax_enforces_unit_interval_per_dec_j01(self):
+        assert calculate_tax(1_000.0, 0.0) == pytest.approx(0.0)
+        assert calculate_tax(1_000.0, 1.0) == pytest.approx(1_000.0)
+        for bad_rate in (15.0, 1.01):
+            with pytest.raises(LiquidationValidationError):
+                calculate_tax(1_000.0, bad_rate)
 
     def test_calculate_tax_rejects_negative_tax_rate(self):
         with pytest.raises(LiquidationValidationError):
@@ -76,9 +80,12 @@ class TestDerivedCalculations:
         assert calculate_risk(0.20, 0.30) == pytest.approx(0.25)
         assert calculate_risk(0.0, 0.0) == pytest.approx(0.0)
 
-    def test_calculate_risk_preserves_formula_when_max_drawdown_negative(self):
-        # Unresolved DD sign convention: formula 0.5*sigma + 0.5*DD is kept verbatim.
-        assert calculate_risk(0.20, -0.10) == pytest.approx(0.05)
+    def test_calculate_risk_enforces_unit_interval_max_drawdown_per_dec_j01(self):
+        assert calculate_risk(0.20, 0.0) == pytest.approx(0.10)
+        assert calculate_risk(0.20, 1.0) == pytest.approx(0.60)
+        for bad_dd in (-0.10, 1.01):
+            with pytest.raises(LiquidationValidationError):
+                calculate_risk(0.20, bad_dd)
 
     def test_calculate_risk_rejects_negative_volatility(self):
         with pytest.raises(LiquidationValidationError):

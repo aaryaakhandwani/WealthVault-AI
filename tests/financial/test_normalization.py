@@ -133,6 +133,27 @@ def test_data_quality_checks_preserve_unclipped_values() -> None:
     assert res.liquidity["quick_ratio"].value == pytest.approx(1.75)
 
 
+def test_negative_borrowings_and_previous_quality_checks() -> None:
+    req = FinancialAnalysisRequest(
+        company_id="DEBTCHECK",
+        current_metadata=_meta(),
+        previous_metadata=_meta(period_start=date(2024, 4, 1), period_end=date(2025, 3, 31)),
+        income_statement=IncomeStatementInputs(total_operating_revenue=200.0),
+        balance_sheet=BalanceSheetInputs(
+            total_assets=100.0,
+            current_assets=50.0,
+            short_term_borrowings=-5.0,
+            current_liabilities=-10.0,
+        ),
+        previous_balance_sheet=BalanceSheetInputs(total_assets=-1.0),
+    )
+    res = analyze_company_financials(req)
+    codes = {issue.code for issue in res.validation_issues}
+    assert "NEGATIVE_BORROWINGS_COMPONENT" in codes
+    assert "NEGATIVE_TOTAL_ASSETS" in codes
+    assert res.liquidity["current_ratio"].validity_status == ValidityStatus.NOT_INTERPRETABLE
+
+
 def test_strict_schema_validation_rejects_booleans_and_nan() -> None:
     with pytest.raises(ValidationError):
         IncomeStatementInputs(revenue_from_operations=True)  # type: ignore[arg-type]

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from src.financial.enums import IssueSeverity, ProfitabilityTrendLabel, ValidityStatus
+from src.financial.enums import IssueSeverity, PeriodType, ProfitabilityTrendLabel, ValidityStatus
 from src.financial.normalization import NormalizedFinancialContext
 from src.financial.schemas import FinancialMetricOutput, ValidationIssue
 
@@ -510,7 +510,7 @@ def compute_liquidity_metrics(
         bs.current_assets,
         bs.current_liabilities,
         unit="RATIO",
-        require_positive_denom=False,
+        require_positive_denom=True,
         refs=["balance_sheet.current_assets", "balance_sheet.current_liabilities"],
     )
     if curr_ratio.value is not None and curr_ratio.value < policy.current_ratio_low:
@@ -541,7 +541,7 @@ def compute_liquidity_metrics(
         quick_assets,
         bs.current_liabilities,
         unit="RATIO",
-        require_positive_denom=False,
+        require_positive_denom=True,
         refs=[
             "balance_sheet.current_assets",
             "balance_sheet.inventory",
@@ -571,7 +571,7 @@ def compute_liquidity_metrics(
         bs.cash_and_cash_equivalents,
         bs.current_liabilities,
         unit="RATIO",
-        require_positive_denom=False,
+        require_positive_denom=True,
         refs=["balance_sheet.cash_and_cash_equivalents", "balance_sheet.current_liabilities"],
     )
     if cash_ratio.value is not None and cash_ratio.value < policy.cash_ratio_low:
@@ -1106,6 +1106,19 @@ def compute_valuation_metrics(
     mcap = ctx.normalized_market_cap_cr
     mcap_status = ValidityStatus.VALID
 
+    if md.market_cap_reported is not None and md.market_cap_reported <= 0.0:
+        err = ValidationIssue(
+            code="NON_POSITIVE_MARKET_CAP",
+            status=ValidityStatus.INVALID_INPUT,
+            severity=IssueSeverity.HIGH,
+            message=f"market_cap_reported must be > 0, got {md.market_cap_reported}.",
+            field_names=["market_data.market_cap_reported"],
+            observed_value=md.market_cap_reported,
+        )
+        issues.append(err)
+        mcap = None
+        mcap_status = ValidityStatus.INVALID_INPUT
+
     if md.market_price is not None and md.market_price <= 0.0:
         err = ValidationIssue(
             code="NON_POSITIVE_MARKET_PRICE",
@@ -1134,6 +1147,39 @@ def compute_valuation_metrics(
 
     if (
         mcap is not None
+        and md.market_cap_reported is not None
+        and md.market_price is not None
+        and md.shares_outstanding_basic is not None
+        and md.market_price > 0.0
+        and md.shares_outstanding_basic > 0.0
+    ):
+        fx = 1.0 if ctx.request.current_metadata.currency == "INR" else (ctx.request.current_metadata.fx_rate_to_inr or 1.0)
+        computed_mcap_cr = md.market_price * md.shares_outstanding_basic * fx * 1e-7
+        rel_diff = abs(mcap - computed_mcap_cr) / max(abs(computed_mcap_cr), 1.0)
+        if rel_diff > 0.02:
+            issues.append(
+                ValidationIssue(
+                    code="MARKET_CAP_VS_PRICE_SHARES_MISMATCH",
+                    status=ValidityStatus.OUTLIER_REVIEW,
+                    severity=IssueSeverity.MEDIUM,
+                    message=(
+                        f"market_cap_reported ({mcap:.2f} Cr) differs from price*shares "
+                        f"({computed_mcap_cr:.2f} Cr) by {rel_diff * 100:.2f}%."
+                    ),
+                    field_names=[
+                        "market_data.market_cap_reported",
+                        "market_data.market_price",
+                        "market_data.shares_outstanding_basic",
+                    ],
+                    observed_value=rel_diff,
+                    threshold=0.02,
+                )
+            )
+            if mcap_status == ValidityStatus.VALID:
+                mcap_status = ValidityStatus.OUTLIER_REVIEW
+
+    if (
+        mcap is not None
         and md.market_data_date is not None
         and md.share_count_date is not None
         and md.market_data_date != md.share_count_date
@@ -1153,6 +1199,25 @@ def compute_valuation_metrics(
         if mcap_status == ValidityStatus.VALID:
             mcap_status = ValidityStatus.LOW_CONFIDENCE
 
+    period_type = ctx.request.current_metadata.period_type
+    flow_valuation_note: Optional[str] = None
+    flow_valuation_status = mcap_status
+    if period_type == PeriodType.QUARTERLY and mcap_status == ValidityStatus.VALID:
+        flow_valuation_status = ValidityStatus.LOW_CONFIDENCE
+        flow_valuation_note = "Single-quarter flow used for valuation multiple; TTM/annual flow preferred."
+        issues.append(
+            ValidationIssue(
+                code="QUARTERLY_FLOW_USED_IN_VALUATION",
+                status=ValidityStatus.LOW_CONFIDENCE,
+                severity=IssueSeverity.MEDIUM,
+                message="Valuation multiples require TTM or annual earnings/revenue; single-quarter flow yields distorted multiples.",
+                field_names=["current_metadata.period_type"],
+            )
+        )
+    elif period_type == PeriodType.POINT_IN_TIME and mcap_status != ValidityStatus.INVALID_INPUT:
+        flow_valuation_status = ValidityStatus.PERIOD_MISMATCH
+        flow_valuation_note = "POINT_IN_TIME metadata is incompatible with flow-based valuation multiples."
+
     metrics["market_cap"] = _metric(
         "market_cap",
         mcap,
@@ -1161,15 +1226,21 @@ def compute_valuation_metrics(
         refs=["market_data.market_price", "market_data.shares_outstanding_basic"],
     )
 
-    metrics["pe_ratio"] = _divide_metric(
-        "pe_ratio",
-        mcap,
-        ctx.income.profit_attributable_to_parent,
-        unit="RATIO",
-        require_positive_denom=True,
-        status_override=mcap_status,
-        refs=["market_data", "income_statement.profit_attributable_to_parent"],
-    )
+    if flow_valuation_status == ValidityStatus.PERIOD_MISMATCH:
+        metrics["pe_ratio"] = _metric(
+            "pe_ratio", None, "RATIO", ValidityStatus.PERIOD_MISMATCH, confidence_note=flow_valuation_note
+        )
+    else:
+        metrics["pe_ratio"] = _divide_metric(
+            "pe_ratio",
+            mcap,
+            ctx.income.profit_attributable_to_parent,
+            unit="RATIO",
+            require_positive_denom=True,
+            status_override=flow_valuation_status,
+            confidence_note=flow_valuation_note,
+            refs=["market_data", "income_statement.profit_attributable_to_parent"],
+        )
     metrics["price_to_book"] = _divide_metric(
         "price_to_book",
         mcap,
@@ -1202,38 +1273,51 @@ def compute_valuation_metrics(
         ValidityStatus.INVALID_INPUT
         if mcap_status == ValidityStatus.INVALID_INPUT
         else (
-            ValidityStatus.OUTLIER_REVIEW
-            if ebitda_status == ValidityStatus.OUTLIER_REVIEW
+            ValidityStatus.PERIOD_MISMATCH
+            if flow_valuation_status == ValidityStatus.PERIOD_MISMATCH
             else (
-                ValidityStatus.LOW_CONFIDENCE
-                if (
-                    mcap_status == ValidityStatus.LOW_CONFIDENCE
-                    or ebitda_status == ValidityStatus.LOW_CONFIDENCE
+                ValidityStatus.OUTLIER_REVIEW
+                if ValidityStatus.OUTLIER_REVIEW in (mcap_status, ebitda_status)
+                else (
+                    ValidityStatus.LOW_CONFIDENCE
+                    if ValidityStatus.LOW_CONFIDENCE in (flow_valuation_status, ebitda_status)
+                    else ValidityStatus.VALID
                 )
-                else ValidityStatus.VALID
             )
         )
     )
-    metrics["ev_to_ebitda"] = _divide_metric(
-        "ev_to_ebitda",
-        ev,
-        ebitda_val,
-        unit="RATIO",
-        require_positive_denom=True,
-        status_override=ev_ebitda_status,
-        refs=["market_data", "income_statement.ebit"],
-    )
+    if ev_ebitda_status == ValidityStatus.PERIOD_MISMATCH:
+        metrics["ev_to_ebitda"] = _metric(
+            "ev_to_ebitda", None, "RATIO", ValidityStatus.PERIOD_MISMATCH, confidence_note=flow_valuation_note
+        )
+    else:
+        metrics["ev_to_ebitda"] = _divide_metric(
+            "ev_to_ebitda",
+            ev,
+            ebitda_val,
+            unit="RATIO",
+            require_positive_denom=True,
+            status_override=ev_ebitda_status,
+            confidence_note=flow_valuation_note,
+            refs=["market_data", "income_statement.ebit"],
+        )
 
     op_rev, op_rev_refs, _ = _resolve_operating_revenue(ctx)
-    metrics["price_to_sales"] = _divide_metric(
-        "price_to_sales",
-        mcap,
-        op_rev,
-        unit="RATIO",
-        require_positive_denom=True,
-        status_override=mcap_status,
-        refs=["market_data"] + op_rev_refs,
-    )
+    if flow_valuation_status == ValidityStatus.PERIOD_MISMATCH:
+        metrics["price_to_sales"] = _metric(
+            "price_to_sales", None, "RATIO", ValidityStatus.PERIOD_MISMATCH, confidence_note=flow_valuation_note
+        )
+    else:
+        metrics["price_to_sales"] = _divide_metric(
+            "price_to_sales",
+            mcap,
+            op_rev,
+            unit="RATIO",
+            require_positive_denom=True,
+            status_override=flow_valuation_status,
+            confidence_note=flow_valuation_note,
+            refs=["market_data"] + op_rev_refs,
+        )
 
     if md.dividend_per_share_ttm is None or md.market_price is None:
         metrics["dividend_yield_pct"] = _metric(

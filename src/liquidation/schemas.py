@@ -66,18 +66,17 @@ class PortfolioAsset(_LiquidationBaseModel):
     (optional target weight and ``previous_score``), and Section 18
     (optional historical churn-control fields passed in-memory without DB persistence).
 
-    Unresolved Conventions & Assumptions:
+    Conventions & Assumptions (DEC-J01, 2026-12-02):
         - Monetary values (``current_value``, ``purchase_value``) are non-negative
           and assumed to share a single consistent portfolio currency.
-        - ``expected_return`` is expressed over a consistent horizon across all assets
-          in the portfolio (may be negative).
-        - ``volatility`` is non-negative (``>= 0.0``). The sign and unit convention for
-          ``max_drawdown`` (positive magnitude vs. negative drawdown) is unresolved in
-          the v1.0 PDF, so negative values are not rejected at schema validation.
+        - ``expected_return`` and ``volatility`` are annualized decimals on the
+          same documented horizon across all asset types.
+        - ``max_drawdown`` is a non-negative decimal magnitude in ``[0.0, 1.0]``
+          at the engine boundary; negative upstream feeds must be converted by
+          Data Engineering ETL prior to calling the engine.
         - ``loss_probability`` is in ``[0.0, 1.0]`` as implied by ``1 - LP``.
-        - ``tax_rate`` is non-negative (``>= 0.0``); whether external feeds pass
-          decimals (``0.15``) or percentages (``15.0``) is unresolved, so no upper
-          bound ``<= 1.0`` or automatic ``/ 100`` conversion is applied.
+        - ``tax_rate`` is a strict decimal fraction in ``[0.0, 1.0]``;
+          percentage-point values (``> 1.0``) are rejected at the engine boundary.
         - ``liquidity`` has no hardcoded upper/lower bound because the v1.0 PDF
           omits the domain bounds for ``L_i``.
         - Feature fields may be ``None`` when upstream ML or market signals are
@@ -103,16 +102,18 @@ class PortfolioAsset(_LiquidationBaseModel):
     )
     expected_return: Optional[StrictFloat] = Field(
         default=None,
-        description="Expected future return mu_i over consistent horizon",
+        description="Expected future return mu_i (annualized decimal on shared horizon)",
     )
     volatility: Optional[StrictFloat] = Field(
         default=None,
         ge=0.0,
-        description="Volatility sigma_i (non-negative)",
+        description="Volatility sigma_i (non-negative annualized decimal on shared horizon)",
     )
     max_drawdown: Optional[StrictFloat] = Field(
         default=None,
-        description="Maximum drawdown DD_i (sign/unit convention unresolved in v1.0 spec)",
+        ge=0.0,
+        le=1.0,
+        description="Maximum drawdown DD_i as non-negative magnitude in [0, 1]",
     )
     loss_probability: Optional[StrictFloat] = Field(
         default=None,
@@ -123,7 +124,8 @@ class PortfolioAsset(_LiquidationBaseModel):
     tax_rate: Optional[StrictFloat] = Field(
         default=None,
         ge=0.0,
-        description="Effective tax rate T_i on realized gain (>= 0; unit convention unresolved)",
+        le=1.0,
+        description="Effective tax rate T_i on realized gain as decimal in [0, 1]",
     )
 
     lock_in: BinaryFlag = Field(
@@ -190,10 +192,9 @@ class RebalanceInfo(_LiquidationBaseModel):
     be less than or equal to ``1.0``.
 
     Note:
-        Spec Section 19 describes ``RebalanceThreshold`` as ``5-10 percentage points``.
-        Because decimal (``0.05``) vs. percentage-point (``5.0``) input units are not
-        finalized, ``rebalance_threshold`` only enforces ``>= 0.0`` and performs no
-        automatic percentage conversion.
+        Per DEC-J01 (2026-12-02), ``rebalance_threshold`` must be supplied as a
+        strict decimal fraction in ``[0.0, 1.0]`` (matching ``W_i`` and
+        ``TargetWeight_i``). Percentage-point values (``> 1.0``) are rejected.
     """
 
     asset_target_weights: dict[str, StrictFloat] = Field(
@@ -207,7 +208,8 @@ class RebalanceInfo(_LiquidationBaseModel):
     rebalance_threshold: Optional[StrictFloat] = Field(
         default=None,
         ge=0.0,
-        description="Optional weight-deviation threshold (>= 0; unit convention unresolved)",
+        le=1.0,
+        description="Optional weight-deviation threshold as decimal fraction in [0, 1]",
     )
 
     @field_validator("asset_target_weights", mode="before")

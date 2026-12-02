@@ -182,9 +182,13 @@ def run_data_quality_checks(
     income: IncomeStatementInputs,
     balance: BalanceSheetInputs,
     policy: FinancialPolicyConfig,
+    *,
+    prefix: str = "",
 ) -> list[ValidationIssue]:
     """Run Section 02.3 pre-calculation balance-sheet and sign quality checks."""
     issues: list[ValidationIssue] = []
+    bs_prefix = f"{prefix}balance_sheet."
+    inc_prefix = f"{prefix}income_statement."
 
     if balance.total_assets is not None and balance.total_assets < 0.0:
         issues.append(
@@ -192,11 +196,32 @@ def run_data_quality_checks(
                 code="NEGATIVE_TOTAL_ASSETS",
                 status=ValidityStatus.INVALID_INPUT,
                 severity=IssueSeverity.HIGH,
-                message=f"total_assets cannot be negative ({balance.total_assets}).",
-                field_names=["balance_sheet.total_assets"],
+                message=f"{bs_prefix}total_assets cannot be negative ({balance.total_assets}).",
+                field_names=[f"{bs_prefix}total_assets"],
                 observed_value=balance.total_assets,
             )
         )
+
+    for debt_attr in (
+        "short_term_borrowings",
+        "current_maturities_of_long_term_debt",
+        "long_term_borrowings",
+        "lease_liabilities_current",
+        "lease_liabilities_non_current",
+        "total_borrowings_reported",
+    ):
+        debt_val = getattr(balance, debt_attr)
+        if debt_val is not None and debt_val < 0.0:
+            issues.append(
+                ValidationIssue(
+                    code="NEGATIVE_BORROWINGS_COMPONENT",
+                    status=ValidityStatus.INVALID_INPUT,
+                    severity=IssueSeverity.HIGH,
+                    message=f"{bs_prefix}{debt_attr} cannot be negative ({debt_val}).",
+                    field_names=[f"{bs_prefix}{debt_attr}"],
+                    observed_value=debt_val,
+                )
+            )
 
     if balance.total_assets is not None and balance.total_equity_and_liabilities is not None:
         tolerance = max(
@@ -211,12 +236,12 @@ def run_data_quality_checks(
                     status=ValidityStatus.OUTLIER_REVIEW,
                     severity=IssueSeverity.HIGH,
                     message=(
-                        f"|total_assets - total_equity_and_liabilities| = {diff:.4f} INR Cr "
+                        f"{prefix}|total_assets - total_equity_and_liabilities| = {diff:.4f} INR Cr "
                         f"exceeds tolerance {tolerance:.4f} INR Cr."
                     ),
                     field_names=[
-                        "balance_sheet.total_assets",
-                        "balance_sheet.total_equity_and_liabilities",
+                        f"{bs_prefix}total_assets",
+                        f"{bs_prefix}total_equity_and_liabilities",
                     ],
                     observed_value=diff,
                     threshold=tolerance,
@@ -237,8 +262,8 @@ def run_data_quality_checks(
                     code=code,
                     status=ValidityStatus.OUTLIER_REVIEW,
                     severity=IssueSeverity.MEDIUM,
-                    message=f"{attr} is negative ({val} INR Cr); retained unclipped for review.",
-                    field_names=[f"balance_sheet.{attr}"],
+                    message=f"{bs_prefix}{attr} is negative ({val} INR Cr); retained unclipped for review.",
+                    field_names=[f"{bs_prefix}{attr}"],
                     observed_value=val,
                 )
             )
@@ -254,8 +279,8 @@ def run_data_quality_checks(
                 code="ZERO_REVENUE",
                 status=ValidityStatus.NOT_INTERPRETABLE,
                 severity=IssueSeverity.MEDIUM,
-                message="Operating revenue is zero; revenue-based margins are not interpretable.",
-                field_names=["income_statement.revenue_from_operations"],
+                message=f"{inc_prefix}operating revenue is zero; revenue-based margins are not interpretable.",
+                field_names=[f"{inc_prefix}revenue_from_operations"],
                 observed_value=0.0,
             )
         )
@@ -265,8 +290,8 @@ def run_data_quality_checks(
                 code="NEGATIVE_REVENUE",
                 status=ValidityStatus.INVALID_INPUT,
                 severity=IssueSeverity.HIGH,
-                message=f"Operating revenue is negative ({rev} INR Cr); reject ordinary operating ratios.",
-                field_names=["income_statement.revenue_from_operations"],
+                message=f"{inc_prefix}operating revenue is negative ({rev} INR Cr); reject ordinary operating ratios.",
+                field_names=[f"{inc_prefix}revenue_from_operations"],
                 observed_value=rev,
             )
         )
@@ -379,6 +404,10 @@ def normalize_financial_inputs(request: FinancialAnalysisRequest) -> NormalizedF
             currency=request.current_metadata.currency,
             fx_rate_to_inr=request.current_metadata.fx_rate_to_inr,
         )
+        if mcap_status == ValidityStatus.UNIT_MISMATCH:
+            unit_status = ValidityStatus.UNIT_MISMATCH
+        elif mcap_status == ValidityStatus.LOW_CONFIDENCE and unit_status == ValidityStatus.VALID:
+            unit_status = ValidityStatus.LOW_CONFIDENCE
         records.append(
             MonetaryNormalizationRecord(
                 statement_section="market_data",
@@ -412,6 +441,15 @@ def normalize_financial_inputs(request: FinancialAnalysisRequest) -> NormalizedF
 
     if unit_status != ValidityStatus.UNIT_MISMATCH:
         issues.extend(run_data_quality_checks(norm_income, norm_balance, request.policy))
+        if prev_inc is not None or prev_bs is not None:
+            issues.extend(
+                run_data_quality_checks(
+                    prev_inc or IncomeStatementInputs(),
+                    prev_bs or BalanceSheetInputs(),
+                    request.policy,
+                    prefix="previous_",
+                )
+            )
 
     return NormalizedFinancialContext(
         request=request,

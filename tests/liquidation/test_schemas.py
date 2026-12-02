@@ -138,15 +138,19 @@ class TestPortfolioAssetSchema:
         assert asset.expected_return == -0.08
         assert asset.previous_score == -0.05
 
-    def test_unbounded_liquidity_and_unconfirmed_conventions_not_over_locked(self):
-        # Negative max_drawdown, tax_rate > 1 (e.g. percentage feed), and unbounded liquidity
-        # are not rejected or auto-converted while conventions remain unresolved.
+    def test_unbounded_liquidity_accepted_and_dec_j01_bounds_enforced(self):
+        # Liquidity remains unbounded (domain omitted in v1.0 spec), while DEC-J01
+        # enforces [0.0, 1.0] decimals for max_drawdown and tax_rate.
         asset = PortfolioAsset(
-            **_make_asset_payload(liquidity=85.0, max_drawdown=-0.25, tax_rate=15.0)
+            **_make_asset_payload(liquidity=85.0, max_drawdown=0.25, tax_rate=0.15)
         )
         assert asset.liquidity == 85.0
-        assert asset.max_drawdown == -0.25
-        assert asset.tax_rate == 15.0
+        assert asset.max_drawdown == 0.25
+        assert asset.tax_rate == 0.15
+
+        for bad in ({"max_drawdown": -0.25}, {"max_drawdown": 1.01}, {"tax_rate": 15.0}):
+            with pytest.raises(ValidationError):
+                PortfolioAsset(**_make_asset_payload(**bad))
 
     def test_integer_values_coerce_to_float(self):
         asset = PortfolioAsset(
@@ -368,10 +372,13 @@ class TestLiquidationRequestSchema:
         with pytest.raises(ValidationError):
             RebalanceInfo(asset_target_weights={"a1": 1.1})
 
-    def test_rebalance_threshold_accepts_unconfirmed_percentage_point_units(self):
-        # Spec Section 19 mentions "5-10 percentage points" without fixing decimal vs pp.
-        rebalance = RebalanceInfo(rebalance_threshold=5.0)
-        assert rebalance.rebalance_threshold == 5.0
+    def test_rebalance_threshold_rejects_percentage_point_units_per_dec_j01(self):
+        # DEC-J01 requires strict [0.0, 1.0] decimals; percentage-point values are rejected.
+        assert RebalanceInfo(rebalance_threshold=0.0).rebalance_threshold == 0.0
+        assert RebalanceInfo(rebalance_threshold=1.0).rebalance_threshold == 1.0
+        for bad in (5.0, 1.01):
+            with pytest.raises(ValidationError):
+                RebalanceInfo(rebalance_threshold=bad)
 
     def test_rebalance_weight_sum_exceeding_one_rejected(self):
         with pytest.raises(ValidationError):
