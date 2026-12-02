@@ -80,10 +80,14 @@ from src.liquidation.schemas import (
     RebalanceInfo,
 )
 from src.liquidation.scoring import (
+    AlphaCalibrationDiagnostics,
     IntelligenceAdjustment,
+    ScoreRangeBounds,
     compute_base_sell_score,
     compute_confidence_score,
     compute_intelligence_overlay,
+    compute_score_bounds,
+    diagnose_alpha_calibration,
     evaluate_sell_fraction,
     resolve_market_weights,
 )
@@ -96,6 +100,7 @@ from src.liquidation.weights import FactorWeights
 __all__ = [
     "AllocationOutcome",
     "AlphaBandPolicy",
+    "AlphaCalibrationDiagnostics",
     "AssetAllocation",
     "AssetClass",
     "AssetFactors",
@@ -133,6 +138,7 @@ __all__ = [
     "RebalanceEvaluation",
     "RebalanceInfo",
     "SafetyAllocationPolicy",
+    "ScoreRangeBounds",
     "ScoredCandidate",
     "SellScoreFormulaPolicy",
     "ShortfallBehavior",
@@ -154,7 +160,9 @@ __all__ = [
     "compute_confidence_score",
     "compute_derived_metrics",
     "compute_intelligence_overlay",
+    "compute_score_bounds",
     "create_phase2_policy_registry",
+    "diagnose_alpha_calibration",
     "evaluate_eligibility_and_churn",
     "evaluate_rebalance_triggers",
     "evaluate_sell_fraction",

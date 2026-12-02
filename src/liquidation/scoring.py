@@ -72,6 +72,29 @@ class IntelligenceAdjustment:
     clipped_delta: float
 
 
+@dataclass(frozen=True)
+class ScoreRangeBounds:
+    """Exact theoretical bounds of BaseSellScore and AdjSellScore for a regime."""
+
+    min_base_score: float
+    max_base_score: float
+    min_adj_score: float
+    max_adj_score: float
+    neutral_midpoint_score: float
+
+
+@dataclass(frozen=True)
+class AlphaCalibrationDiagnostics:
+    """Diagnostic summary checking whether AlphaBandPolicy tiers are reachable."""
+
+    bounds: ScoreRangeBounds
+    high_tier_reachable_from_base: bool
+    high_tier_reachable_with_overlay: bool
+    mid_tier_reachable_from_base: bool
+    mid_tier_reachable_with_overlay: bool
+    warnings: tuple[str, ...]
+
+
 def resolve_market_weights(
     market_state: MarketState,
     urgency_days: int,
@@ -227,3 +250,114 @@ def compute_confidence_score(
     raw_conf = 1.0 - variance
     clamped = min(1.0, max(0.0, raw_conf))
     return 0.0 if clamped == 0.0 else clamped
+
+
+def compute_score_bounds(
+    weights: FactorWeights,
+    formula_policy: SellScoreFormulaPolicy,
+    market_state: MarketState,
+    urgency_days: int,
+    overlay_policy: IntelligenceOverlayPolicy,
+    real_estate_policy: RealEstateStrategyPolicy,
+) -> ScoreRangeBounds:
+    """Compute exact min/max theoretical BaseSellScore and AdjSellScore bounds."""
+    signed_weights = {
+        name: formula_policy.factor_signs[name] * weights[name]
+        for name in FactorName
+    }
+    min_base = math.fsum(min(0.0, sw) for sw in signed_weights.values())
+    max_base = math.fsum(max(0.0, sw) for sw in signed_weights.values())
+    neutral_mid = 0.5 * math.fsum(signed_weights.values())
+
+    urgent = overlay_policy.apply_concurrently and urgency_days <= overlay_policy.urgency_cutoff_days
+    risk_off = overlay_policy.apply_concurrently and market_state is MarketState.RISK_OFF
+
+    base_independent_max = math.fsum(
+        max(0.0, signed_weights[name])
+        for name in (FactorName.TAX, FactorName.OPPORTUNITY_COST, FactorName.ADJUSTED_RETURN)
+    )
+    base_independent_min = math.fsum(
+        min(0.0, signed_weights[name])
+        for name in (FactorName.TAX, FactorName.OPPORTUNITY_COST, FactorName.ADJUSTED_RETURN)
+    )
+
+    adj_max_candidates: list[float] = []
+    adj_min_candidates: list[float] = []
+
+    for l_norm in (0.0, 1.0):
+        for r_norm in (0.0, 1.0):
+            for lp_norm, lp_trig in ((0.0, False), (1.0, False), (1.0, True)):
+                for is_re in (False, True):
+                    base_part = (
+                        signed_weights[FactorName.LIQUIDITY] * l_norm
+                        + signed_weights[FactorName.RISK] * r_norm
+                        + signed_weights[FactorName.LOSS_PROBABILITY] * lp_norm
+                    )
+                    urg_delta = overlay_policy.urgency_boost * l_norm if urgent else 0.0
+                    lp_delta = overlay_policy.loss_prob_boost * lp_norm if lp_trig else 0.0
+                    ro_delta = overlay_policy.risk_off_boost * r_norm if risk_off else 0.0
+                    re_delta = 0.0
+                    if is_re:
+                        if real_estate_policy is RealEstateStrategyPolicy.PROTECT_ILLIQUID:
+                            re_delta = -overlay_policy.real_estate_modifier * (1.0 - l_norm)
+                        elif real_estate_policy is RealEstateStrategyPolicy.BIG_TICKET_LIQUIDATION:
+                            re_delta = overlay_policy.real_estate_modifier * (1.0 - l_norm)
+                    clipped = clip_symmetric(
+                        math.fsum([urg_delta, lp_delta, ro_delta, re_delta]),
+                        overlay_policy.cap_limit,
+                    )
+                    adj_max_candidates.append(base_independent_max + base_part + clipped)
+                    adj_min_candidates.append(base_independent_min + base_part + clipped)
+
+    return ScoreRangeBounds(
+        min_base_score=0.0 if min_base == 0.0 else min_base,
+        max_base_score=0.0 if max_base == 0.0 else max_base,
+        min_adj_score=min(adj_min_candidates),
+        max_adj_score=max(adj_max_candidates),
+        neutral_midpoint_score=0.0 if neutral_mid == 0.0 else neutral_mid,
+    )
+
+
+def diagnose_alpha_calibration(
+    alpha_policy: AlphaBandPolicy,
+    bounds: ScoreRangeBounds,
+    market_state: MarketState,
+    urgency_days: int,
+) -> AlphaCalibrationDiagnostics:
+    """Check whether AlphaBandPolicy tiers are mathematically reachable under ``bounds``."""
+    eps = 1e-12
+    high_base = bounds.max_base_score + eps >= alpha_policy.high_score_cutoff
+    high_adj = bounds.max_adj_score + eps >= alpha_policy.high_score_cutoff
+    mid_base = bounds.max_base_score + eps >= alpha_policy.mid_score_cutoff
+    mid_adj = bounds.max_adj_score + eps >= alpha_policy.mid_score_cutoff
+
+    warnings: list[str] = []
+    if not high_adj:
+        warnings.append(
+            f"AlphaBandPolicy high tier (>= {alpha_policy.high_score_cutoff:.2f} -> "
+            f"alpha={alpha_policy.high_fraction:.2f}) is unreachable under "
+            f"{market_state.value} (TU={urgency_days}d): max AdjSellScore is "
+            f"{bounds.max_adj_score:.4f}; engine falls back conservatively to <= "
+            f"{alpha_policy.mid_fraction:.2f}."
+        )
+    elif not high_base:
+        warnings.append(
+            f"AlphaBandPolicy high tier (>= {alpha_policy.high_score_cutoff:.2f}) is "
+            f"unreachable from BaseSellScore alone (max {bounds.max_base_score:.4f}) under "
+            f"{market_state.value} (TU={urgency_days}d) and requires positive intelligence overlay."
+        )
+    if not mid_adj:
+        warnings.append(
+            f"AlphaBandPolicy mid tier (>= {alpha_policy.mid_score_cutoff:.2f}) is "
+            f"unreachable under {market_state.value} (TU={urgency_days}d): max AdjSellScore is "
+            f"{bounds.max_adj_score:.4f}; all assets use low_fraction={alpha_policy.low_fraction:.2f}."
+        )
+
+    return AlphaCalibrationDiagnostics(
+        bounds=bounds,
+        high_tier_reachable_from_base=high_base,
+        high_tier_reachable_with_overlay=high_adj,
+        mid_tier_reachable_from_base=mid_base,
+        mid_tier_reachable_with_overlay=mid_adj,
+        warnings=tuple(warnings),
+    )
