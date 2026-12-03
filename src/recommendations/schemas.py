@@ -117,12 +117,21 @@ class GoldModelQualityInput(_StrictModel):
 
     @model_validator(mode="after")
     def validate_counts(self) -> "GoldModelQualityInput":
+        if self.current_macro_regime_key is not None:
+            stripped_key = self.current_macro_regime_key.strip()
+            if not stripped_key:
+                raise ValueError("current_macro_regime_key cannot be blank.")
+            self.current_macro_regime_key = stripped_key
         if self.training_regime_counts is not None:
+            normalized_counts: dict[str, int] = {}
             for k, count in self.training_regime_counts.items():
-                if not k.strip():
+                clean_k = k.strip()
+                if not clean_k:
                     raise ValueError("training_regime_counts keys must be non-empty.")
                 if isinstance(count, bool) or count < 0:
                     raise ValueError("training_regime_counts values must be non-negative integers.")
+                normalized_counts[clean_k] = int(count)
+            self.training_regime_counts = normalized_counts
         return self
 
 

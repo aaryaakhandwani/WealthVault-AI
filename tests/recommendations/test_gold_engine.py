@@ -221,3 +221,61 @@ def test_discrepancies_and_invalid_inputs() -> None:
         GoldRiskInput(gold_daily_returns_3y=[-1.05])
     with pytest.raises(ValidationError):
         GoldForwardInput(current_price=True)  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        GoldModelQualityInput(current_macro_regime_key="   ")
+
+
+@pytest.mark.parametrize(
+    ("expected_pct", "expected_forward"),
+    [
+        (-20.0, 0.0),
+        (-10.0, 0.0),
+        (-5.0, 0.25),
+        (0.0, 0.5),
+        (5.0, 0.75),
+        (10.0, 1.0),
+        (25.0, 1.0),
+    ],
+)
+def test_forward_composite_clamping_and_monotonicity(
+    expected_pct: float,
+    expected_forward: float,
+) -> None:
+    req = _baseline_request(expected_change_pct=expected_pct)
+    res = evaluate_gold_recommendation(req)
+    assert res.blocks.forward_composite.value == pytest.approx(expected_forward)
+
+
+def test_cross_block_mismatch_and_insufficient_price_drawdown_guards() -> None:
+    # Single close price cannot produce valid 1Y drawdown
+    one_price = _baseline_request()
+    one_price.risk.max_drawdown_1y = None
+    one_price.risk.gold_close_prices_1y = [2000.0]
+    one_res = evaluate_gold_recommendation(one_price)
+    assert one_res.blocks.sub_scores["DDScore"].status == ValidityStatus.NOT_INTERPRETABLE
+    assert one_res.decision_score is None
+    assert any(i.code == "INSUFFICIENT_PRICES_FOR_DRAWDOWN" for i in one_res.issues)
+
+    # Cross-block price/volatility mismatch and unseen macro regime
+    req = _baseline_request()
+    req.risk.volatility_score = 0.20
+    req.model_quality.volatility_score = 0.80
+    req.model_quality.current_price = 1_500.0  # forward has 2_000.0
+    req.model_quality.regime_match_score = None
+    req.model_quality.training_regime_counts = {"NEGATIVE|RISK_OFF": 50, "LOW|TRANSITION": 50}
+    req.model_quality.current_macro_regime_key = "HIGH|RISK_ON"  # unseen -> 0.0
+    res = evaluate_gold_recommendation(req)
+    codes = {i.code for i in res.issues}
+    assert "VOLATILITY_SCORE_MISMATCH" in codes
+    assert "CURRENT_PRICE_MISMATCH" in codes
+    assert res.blocks.sub_scores["RegimeMatchScore"].value == pytest.approx(0.0)
+    assert res.overall_status == ValidityStatus.OUTLIER_REVIEW
+
+    # Hand-worked TailCorr discrepancy check
+    eq_rets = [0.005] * 24 + [-0.05, -0.06, -0.07, -0.08, -0.09, -0.10]
+    gold_rets = [0.001] * 24 + [0.02, 0.03, 0.04, 0.05, 0.06, 0.07]  # corr = -1.0
+    tc_req = _baseline_request(tail_corr=0.6)
+    tc_req.risk.gold_daily_returns_3y = gold_rets
+    tc_req.risk.equity_daily_returns_3y = eq_rets
+    tc_res = evaluate_gold_recommendation(tc_req)
+    assert any(i.code == "TAIL_CORR_DISCREPANCY" for i in tc_res.issues)

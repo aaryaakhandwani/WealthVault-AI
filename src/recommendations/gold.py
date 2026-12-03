@@ -199,8 +199,17 @@ def _evaluate_risk_block(
     dd_status = ValidityStatus.VALID
     dd_note: Optional[str] = None
     if risk.gold_close_prices_1y is not None:
-        if len(risk.gold_close_prices_1y) == 0:
-            dd_status = ValidityStatus.MISSING_INPUT
+        if len(risk.gold_close_prices_1y) < 2:
+            dd_status = ValidityStatus.NOT_INTERPRETABLE
+            dd_note = "At least 2 closing prices are required to compute 1Y max drawdown."
+            issues.append(
+                RecommendationIssue(
+                    code="INSUFFICIENT_PRICES_FOR_DRAWDOWN",
+                    status=ValidityStatus.NOT_INTERPRETABLE,
+                    message="gold_close_prices_1y requires at least 2 price observations.",
+                    field_names=["risk.gold_close_prices_1y"],
+                )
+            )
         else:
             window = risk.gold_close_prices_1y[-252:]
             try:
@@ -296,59 +305,88 @@ def _evaluate_risk_block(
         )
     sub_scores["CrashScore_gold"] = crash_score
 
-    # 4.4 TailCorrScore_gold vs equity index worst 10% days
+    # 4.4 TailCorrScore_gold vs equity index worst 10% days (trailing 3Y = 756 days)
     tail_corr_score: SubScoreOutput
-    if risk.tail_corr_gold_equity is not None:
-        tc_clamped = min(max(risk.tail_corr_gold_equity, _TC_BEST), _TC_WORST)
-        tc_val = _clamp((_TC_WORST - tc_clamped) / (_TC_WORST - _TC_BEST), 0.0, 1.0)
-        tail_corr_score = SubScoreOutput(name="TailCorrScore_gold", value=tc_val, status=ValidityStatus.VALID)
-    elif risk.gold_daily_returns_3y is not None and risk.equity_daily_returns_3y is not None:
-        g_rets = risk.gold_daily_returns_3y
-        e_rets = risk.equity_daily_returns_3y
-        if len(g_rets) != len(e_rets):
-            tail_corr_score = SubScoreOutput(
-                name="TailCorrScore_gold",
-                value=None,
-                status=ValidityStatus.INVALID_INPUT,
-                note="gold_daily_returns_3y and equity_daily_returns_3y must be equal length.",
-            )
+    computed_tail_corr: Optional[float] = None
+    tail_corr_series_status: Optional[ValidityStatus] = None
+    tail_corr_series_note: Optional[str] = None
+    if risk.gold_daily_returns_3y is not None and risk.equity_daily_returns_3y is not None:
+        g_rets = risk.gold_daily_returns_3y[-756:]
+        e_rets = risk.equity_daily_returns_3y[-756:]
+        if len(risk.gold_daily_returns_3y) != len(risk.equity_daily_returns_3y):
+            tail_corr_series_status = ValidityStatus.INVALID_INPUT
+            tail_corr_series_note = "gold_daily_returns_3y and equity_daily_returns_3y must be equal length."
             issues.append(
                 RecommendationIssue(
                     code="RETURN_SERIES_LENGTH_MISMATCH",
                     status=ValidityStatus.INVALID_INPUT,
                     message=(
-                        f"gold_daily_returns_3y ({len(g_rets)}) and equity_daily_returns_3y "
-                        f"({len(e_rets)}) must have equal length."
+                        f"gold_daily_returns_3y ({len(risk.gold_daily_returns_3y)}) and "
+                        f"equity_daily_returns_3y ({len(risk.equity_daily_returns_3y)}) must have equal length."
                     ),
                     field_names=["risk.gold_daily_returns_3y", "risk.equity_daily_returns_3y"],
                 )
             )
         elif len(e_rets) < 20:
-            tail_corr_score = SubScoreOutput(
-                name="TailCorrScore_gold",
-                value=None,
-                status=ValidityStatus.NOT_INTERPRETABLE,
-                note="At least 20 paired returns needed for 10% equity tail correlation.",
-            )
+            tail_corr_series_status = ValidityStatus.NOT_INTERPRETABLE
+            tail_corr_series_note = "At least 20 paired returns needed for 10% equity tail correlation."
         else:
             q10 = compute_historical_var_cvar(e_rets, confidence_level=0.90).var_return
             tail_pairs = [(g, e) for g, e in zip(g_rets, e_rets) if e <= q10]
-            corr = _pearson_corr([p[0] for p in tail_pairs], [p[1] for p in tail_pairs])
-            if corr is None:
-                tail_corr_score = SubScoreOutput(
-                    name="TailCorrScore_gold",
-                    value=None,
-                    status=ValidityStatus.NOT_INTERPRETABLE,
-                    note="Equity tail subset lacks variance or sufficient points for correlation.",
-                )
+            computed_tail_corr = _pearson_corr([p[0] for p in tail_pairs], [p[1] for p in tail_pairs])
+            if computed_tail_corr is None:
+                tail_corr_series_status = ValidityStatus.NOT_INTERPRETABLE
+                tail_corr_series_note = "Equity tail subset lacks variance or sufficient points for correlation."
+            elif len(e_rets) < 252:
+                tail_corr_series_status = ValidityStatus.LOW_CONFIDENCE
+                tail_corr_series_note = f"Computed equity tail correlation over {len(e_rets)} paired days (< 252)."
             else:
-                tc_clamped = min(max(corr, _TC_BEST), _TC_WORST)
-                tc_val = _clamp((_TC_WORST - tc_clamped) / (_TC_WORST - _TC_BEST), 0.0, 1.0)
-                tail_corr_score = SubScoreOutput(
-                    name="TailCorrScore_gold",
-                    value=tc_val,
-                    status=ValidityStatus.VALID,
+                tail_corr_series_status = ValidityStatus.VALID
+
+    if risk.tail_corr_gold_equity is not None:
+        tc_val_raw = risk.tail_corr_gold_equity
+        tc_status = ValidityStatus.VALID
+        tc_note = None
+        if tail_corr_series_status == ValidityStatus.INVALID_INPUT:
+            tc_status = ValidityStatus.INVALID_INPUT
+            tc_note = tail_corr_series_note
+        elif computed_tail_corr is not None and abs(tc_val_raw - computed_tail_corr) > 0.05:
+            tc_status = ValidityStatus.OUTLIER_REVIEW
+            tc_note = "Provided tail_corr_gold_equity disagrees with computed equity tail correlation."
+            issues.append(
+                RecommendationIssue(
+                    code="TAIL_CORR_DISCREPANCY",
+                    status=ValidityStatus.OUTLIER_REVIEW,
+                    message=(
+                        f"tail_corr_gold_equity ({tc_val_raw:.4f}) disagrees with computed "
+                        f"equity tail correlation ({computed_tail_corr:.4f})."
+                    ),
+                    field_names=["risk.tail_corr_gold_equity", "risk.equity_daily_returns_3y"],
                 )
+            )
+        tc_clamped = min(max(tc_val_raw, _TC_BEST), _TC_WORST)
+        tc_val = _clamp((_TC_WORST - tc_clamped) / (_TC_WORST - _TC_BEST), 0.0, 1.0)
+        tail_corr_score = (
+            SubScoreOutput(name="TailCorrScore_gold", value=None, status=ValidityStatus.INVALID_INPUT, note=tc_note)
+            if tc_status == ValidityStatus.INVALID_INPUT
+            else SubScoreOutput(name="TailCorrScore_gold", value=tc_val, status=tc_status, note=tc_note)
+        )
+    elif computed_tail_corr is not None and tail_corr_series_status is not None:
+        tc_clamped = min(max(computed_tail_corr, _TC_BEST), _TC_WORST)
+        tc_val = _clamp((_TC_WORST - tc_clamped) / (_TC_WORST - _TC_BEST), 0.0, 1.0)
+        tail_corr_score = SubScoreOutput(
+            name="TailCorrScore_gold",
+            value=tc_val,
+            status=tail_corr_series_status,
+            note=tail_corr_series_note,
+        )
+    elif tail_corr_series_status is not None:
+        tail_corr_score = SubScoreOutput(
+            name="TailCorrScore_gold",
+            value=None,
+            status=tail_corr_series_status,
+            note=tail_corr_series_note,
+        )
     else:
         tail_corr_score = SubScoreOutput(
             name="TailCorrScore_gold",
@@ -548,14 +586,59 @@ def _evaluate_model_block(
 
     # 7.2 StabScore
     vol_score = mq.volatility_score if mq.volatility_score is not None else req.risk.volatility_score
+    stab_status = ValidityStatus.VALID
+    stab_note: Optional[str] = None
+    if (
+        mq.volatility_score is not None
+        and req.risk.volatility_score is not None
+        and abs(mq.volatility_score - req.risk.volatility_score) > 0.01
+    ):
+        stab_status = ValidityStatus.OUTLIER_REVIEW
+        stab_note = "model_quality.volatility_score disagrees with risk.volatility_score."
+        issues.append(
+            RecommendationIssue(
+                code="VOLATILITY_SCORE_MISMATCH",
+                status=ValidityStatus.OUTLIER_REVIEW,
+                message=(
+                    f"model_quality.volatility_score ({mq.volatility_score:.4f}) disagrees with "
+                    f"risk.volatility_score ({req.risk.volatility_score:.4f})."
+                ),
+                field_names=["model_quality.volatility_score", "risk.volatility_score"],
+            )
+        )
     if vol_score is None:
         stab = SubScoreOutput(name="StabScore", value=None, status=ValidityStatus.MISSING_INPUT)
     else:
-        stab = SubScoreOutput(name="StabScore", value=_clean_zero(1.0 - vol_score), status=ValidityStatus.VALID)
+        stab = SubScoreOutput(
+            name="StabScore",
+            value=_clean_zero(1.0 - vol_score),
+            status=stab_status,
+            note=stab_note,
+        )
     sub_scores["StabScore"] = stab
 
     # 7.3 ErrStabScore
     cur_price = mq.current_price if mq.current_price is not None else req.forward.current_price
+    err_status = ValidityStatus.VALID
+    err_note: Optional[str] = None
+    if (
+        mq.current_price is not None
+        and req.forward.current_price is not None
+        and abs(mq.current_price - req.forward.current_price) / max(req.forward.current_price, 1.0) > 0.005
+    ):
+        err_status = ValidityStatus.OUTLIER_REVIEW
+        err_note = "model_quality.current_price disagrees with forward.current_price."
+        issues.append(
+            RecommendationIssue(
+                code="CURRENT_PRICE_MISMATCH",
+                status=ValidityStatus.OUTLIER_REVIEW,
+                message=(
+                    f"model_quality.current_price ({mq.current_price:.4f}) disagrees with "
+                    f"forward.current_price ({req.forward.current_price:.4f})."
+                ),
+                field_names=["model_quality.current_price", "forward.current_price"],
+            )
+        )
     if mq.error_series is None or len(mq.error_series) < 2 or cur_price is None:
         err_stab = SubScoreOutput(
             name="ErrStabScore",
@@ -582,7 +665,8 @@ def _evaluate_model_block(
         err_stab = SubScoreOutput(
             name="ErrStabScore",
             value=_clean_zero(0.5 * mean_bias_score + 0.5 * std_score),
-            status=ValidityStatus.VALID,
+            status=err_status,
+            note=err_note,
         )
     sub_scores["ErrStabScore"] = err_stab
 
