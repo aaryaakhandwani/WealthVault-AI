@@ -1,7 +1,24 @@
-"""WealthVault-AI Portfolio Engine Phase 1: valuation, allocation, construction & risk."""
+"""WealthVault-AI Portfolio & 12-Layer Mutual Fund Engine."""
 
 from src.portfolio.construction import build_portfolio_construction, compute_active_share
 from src.portfolio.exceptions import PortfolioError, PortfolioValidationError
+from src.portfolio.mf_schemas import (
+    FundDecisionResult,
+    FundHorizonBucket,
+    FundPlanType,
+    FundPrimitiveMetrics,
+    FundRecommendationAction,
+    FundRiskBucket,
+    FundRole,
+    FundTaxCategory,
+    InvestorDecisionProfile,
+    MutualFundConfig,
+    MutualFundEvaluationRequest,
+    MutualFundEvaluationResponse,
+    MutualFundInput,
+    MutualFundLayerBreakdown,
+)
+from src.portfolio.mutual_funds import evaluate_mutual_funds
 from src.portfolio.schemas import (
     ConstructionResult,
     HoldingPositionInput,
@@ -17,8 +34,22 @@ from src.portfolio.valuation import evaluate_portfolio
 
 __all__ = [
     "ConstructionResult",
+    "FundDecisionResult",
+    "FundHorizonBucket",
+    "FundPlanType",
+    "FundPrimitiveMetrics",
+    "FundRecommendationAction",
+    "FundRiskBucket",
+    "FundRole",
+    "FundTaxCategory",
     "HoldingPositionInput",
     "HoldingValuationOutput",
+    "InvestorDecisionProfile",
+    "MutualFundConfig",
+    "MutualFundEvaluationRequest",
+    "MutualFundEvaluationResponse",
+    "MutualFundInput",
+    "MutualFundLayerBreakdown",
     "PerformanceSummary",
     "PortfolioAnalysisResponse",
     "PortfolioConstructionConfig",
@@ -29,5 +60,6 @@ __all__ = [
     "PortfolioValuationRequest",
     "build_portfolio_construction",
     "compute_active_share",
+    "evaluate_mutual_funds",
     "evaluate_portfolio",
 ]
