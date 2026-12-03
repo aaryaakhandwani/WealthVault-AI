@@ -159,7 +159,7 @@ class PortfolioValuationRequest(_StrictModel):
     correlation_matrix: Optional[list[list[FiniteFloat]]] = None
     benchmark_weights: Optional[dict[str, FiniteFloat]] = None
     construction_config: Optional[PortfolioConstructionConfig] = None
-    gross_expected_or_realized_return: OptionalFiniteFloat = None
+    gross_expected_or_realized_return: OptionalFiniteFloat = Field(default=None, ge=-1.0)
 
     @model_validator(mode="after")
     def validate_request(self) -> "PortfolioValuationRequest":

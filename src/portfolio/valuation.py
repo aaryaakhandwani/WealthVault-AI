@@ -125,7 +125,8 @@ def _value_single_holding(
         )
     elif explicit_mv is not None and computed_mv is not None:
         mv = explicit_mv
-        rel_diff = abs(explicit_mv - computed_mv) / max(abs(computed_mv), 1.0)
+        rupee_floor = 1e-7 / _INR_CRORE_MULTIPLIERS[output_scale]
+        rel_diff = abs(explicit_mv - computed_mv) / max(abs(computed_mv), rupee_floor)
         if rel_diff > _VALUATION_DISCREPANCY_TOL:
             val_status = ValidityStatus.OUTLIER_REVIEW
             issues.append(
@@ -162,22 +163,56 @@ def _value_single_holding(
     # 2. Resolve Cost Basis Total (never invented if omitted)
     cb: Optional[float] = None
     cb_status = ValidityStatus.MISSING_INPUT
-    if h.cost_basis_total is not None:
-        cb, cb_status = _to_output_unit(
-            h.cost_basis_total,
-            src_scale=h.unit_scale,
-            currency=h.currency,
-            fx_rate_to_inr=h.fx_rate_to_inr,
-            output_scale=output_scale,
-        )
-    elif h.quantity is not None and h.cost_basis_price is not None:
-        cb, cb_status = _to_output_unit(
+    computed_cb: Optional[float] = None
+    computed_cb_status = ValidityStatus.MISSING_INPUT
+    if h.quantity is not None and h.cost_basis_price is not None:
+        computed_cb, computed_cb_status = _to_output_unit(
             h.quantity * h.cost_basis_price,
             src_scale=UnitScale.RUPEES,
             currency=h.currency,
             fx_rate_to_inr=h.fx_rate_to_inr,
             output_scale=output_scale,
         )
+
+    explicit_cb: Optional[float] = None
+    explicit_cb_status = ValidityStatus.MISSING_INPUT
+    if h.cost_basis_total is not None:
+        explicit_cb, explicit_cb_status = _to_output_unit(
+            h.cost_basis_total,
+            src_scale=h.unit_scale,
+            currency=h.currency,
+            fx_rate_to_inr=h.fx_rate_to_inr,
+            output_scale=output_scale,
+        )
+
+    if explicit_cb_status == ValidityStatus.UNIT_MISMATCH or computed_cb_status == ValidityStatus.UNIT_MISMATCH:
+        cb_status = ValidityStatus.UNIT_MISMATCH
+    elif explicit_cb is not None and computed_cb is not None:
+        cb = explicit_cb
+        rupee_floor = 1e-7 / _INR_CRORE_MULTIPLIERS[output_scale]
+        cb_rel_diff = abs(explicit_cb - computed_cb) / max(abs(computed_cb), rupee_floor)
+        if cb_rel_diff > _VALUATION_DISCREPANCY_TOL:
+            cb_status = ValidityStatus.OUTLIER_REVIEW
+            issues.append(
+                PortfolioDataIssue(
+                    code="COST_BASIS_DISCREPANCY",
+                    status=ValidityStatus.OUTLIER_REVIEW,
+                    message=(
+                        f"Holding {hid!r} explicit cost_basis_total differs from quantity*cost_basis_price "
+                        f"by {cb_rel_diff * 100:.2f}%."
+                    ),
+                    holding_ids=[hid],
+                )
+            )
+            notes.append("Used caller-supplied cost_basis_total; discrepancy vs quantity*cost_basis_price flagged.")
+        else:
+            cb_status = explicit_cb_status
+    elif explicit_cb is not None:
+        cb = explicit_cb
+        cb_status = explicit_cb_status
+    elif computed_cb is not None:
+        cb = computed_cb
+        cb_status = computed_cb_status
 
     # 3. Unrealized P&L & Return
     unrealized_pnl: Optional[float] = None
@@ -189,7 +224,11 @@ def _value_single_holding(
         unrealized_pnl = _clean_zero(mv - cb)
         if cb > 0.0:
             unrealized_ret = _clean_zero(((mv - cb) / cb) * 100.0)
-            pnl_status = val_status
+            pnl_status = (
+                ValidityStatus.OUTLIER_REVIEW
+                if ValidityStatus.OUTLIER_REVIEW in (val_status, cb_status)
+                else val_status
+            )
         else:
             pnl_status = ValidityStatus.NOT_INTERPRETABLE
             notes.append("Cost basis is zero; unrealized return percentage is not interpretable.")
@@ -279,6 +318,14 @@ def _evaluate_performance(
     norm_vals: list[float] = []
     norm_flows: list[float] = []
     used_flows = any(s.net_external_flow is not None and s.net_external_flow != 0.0 for s in ordered[1:])
+    if ordered[0].net_external_flow is not None and ordered[0].net_external_flow != 0.0:
+        issues.append(
+            PortfolioDataIssue(
+                code="INITIAL_SNAPSHOT_FLOW_IGNORED",
+                status=ValidityStatus.LOW_CONFIDENCE,
+                message="net_external_flow on initial snapshot establishes starting capital only and is excluded from subperiod TWR.",
+            )
+        )
 
     for pt in ordered:
         v, v_stat = _to_output_unit(

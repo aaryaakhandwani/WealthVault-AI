@@ -240,3 +240,44 @@ def test_schema_guards_duplicate_id_and_bool_rejected() -> None:
             asset_class=AssetClass.EQUITY,
             market_value=True,  # type: ignore[arg-type]
         )
+    with pytest.raises(ValidationError):
+        PortfolioValuationRequest(
+            portfolio_id="PORT_BADRET",
+            valuation_date=date(2026, 4, 15),
+            holdings=[
+                HoldingPositionInput(
+                    holding_id="A",
+                    asset_type=AssetType.STOCK,
+                    asset_class=AssetClass.EQUITY,
+                    market_value=100.0,
+                )
+            ],
+            gross_expected_or_realized_return=-1.2,
+        )
+
+
+def test_crores_scale_invariant_discrepancy_and_cost_basis_mismatch() -> None:
+    # Retail holding ₹50,000 (0.005 Cr) vs ₹100,000 (0.010 Cr): 100% off even in CRORES output scale
+    req = PortfolioValuationRequest(
+        portfolio_id="PORT_CRORES_SCALE",
+        valuation_date=date(2026, 4, 15),
+        output_unit_scale=UnitScale.CRORES,
+        holdings=[
+            HoldingPositionInput(
+                holding_id="RETAIL_POS",
+                asset_type=AssetType.STOCK,
+                asset_class=AssetClass.EQUITY,
+                quantity=50.0,
+                current_price=1_000.0,  # 50,000 INR = 0.005 Cr
+                market_value=0.010,     # 100,000 INR -> 100% mismatch
+                cost_basis_price=800.0, # 40,000 INR = 0.004 Cr
+                cost_basis_total=0.008, # 80,000 INR -> 100% mismatch
+                unit_scale=UnitScale.CRORES,
+            )
+        ],
+    )
+    res = evaluate_portfolio(req)
+    codes = {i.code for i in res.issues}
+    assert "HOLDING_VALUATION_DISCREPANCY" in codes
+    assert "COST_BASIS_DISCREPANCY" in codes
+    assert res.holdings[0].pnl_status == ValidityStatus.OUTLIER_REVIEW
