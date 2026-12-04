@@ -21,6 +21,6 @@ def evaluate_gold_decision(request: GoldDecisionRequest) -> GoldDecisionResponse
         return evaluate_gold_recommendation(request)
     except RecommendationError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail=str(exc),
         ) from exc

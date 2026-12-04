@@ -112,18 +112,26 @@ class MutualFundInput(_StrictModel):
     manager_tenure_years: OptionalFiniteFloat = Field(default=None, ge=0.0)
 
     # Optional time series (daily simple returns >= -1.0)
-    daily_returns: Optional[list[FiniteFloat]] = None
-    benchmark_daily_returns: Optional[list[FiniteFloat]] = None
-    risk_free_daily_returns: Optional[list[FiniteFloat]] = None
+    daily_returns: Optional[list[FiniteFloat]] = Field(default=None, max_length=5000)
+    benchmark_daily_returns: Optional[list[FiniteFloat]] = Field(
+        default=None, max_length=5000
+    )
+    risk_free_daily_returns: Optional[list[FiniteFloat]] = Field(
+        default=None, max_length=5000
+    )
 
     # Optional AUM & monthly flows
-    monthly_aum: Optional[list[FiniteFloat]] = None
-    monthly_returns: Optional[list[FiniteFloat]] = None
+    monthly_aum: Optional[list[FiniteFloat]] = Field(default=None, max_length=600)
+    monthly_returns: Optional[list[FiniteFloat]] = Field(default=None, max_length=600)
 
     # Optional portfolio snapshot holdings & sector history
-    holding_weights: Optional[dict[str, FiniteFloat]] = None
-    benchmark_holding_weights: Optional[dict[str, FiniteFloat]] = None
-    sector_weights_quarterly: Optional[list[dict[str, FiniteFloat]]] = None
+    holding_weights: Optional[dict[str, FiniteFloat]] = Field(default=None, max_length=1000)
+    benchmark_holding_weights: Optional[dict[str, FiniteFloat]] = Field(
+        default=None, max_length=1000
+    )
+    sector_weights_quarterly: Optional[list[dict[str, FiniteFloat]]] = Field(
+        default=None, max_length=120
+    )
 
     # Optional precomputed / overriding primitives
     primitives: FundPrimitiveMetrics = Field(default_factory=FundPrimitiveMetrics)
@@ -185,9 +193,9 @@ class MutualFundEvaluationRequest(_StrictModel):
     """Peer-set payload for 12-Layer Mutual Fund evaluation."""
 
     evaluation_date: date
-    funds: list[MutualFundInput] = Field(..., min_length=1)
-    crash_windows: Optional[list[tuple[int, int]]] = None
-    crash_window_weights: Optional[list[FiniteFloat]] = None
+    funds: list[MutualFundInput] = Field(..., min_length=1, max_length=500)
+    crash_windows: Optional[list[tuple[int, int]]] = Field(default=None, max_length=50)
+    crash_window_weights: Optional[list[FiniteFloat]] = Field(default=None, max_length=50)
     config: MutualFundConfig = Field(default_factory=MutualFundConfig)
 
     @model_validator(mode="after")

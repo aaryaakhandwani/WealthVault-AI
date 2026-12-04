@@ -30,10 +30,12 @@ class EquityPriceSeriesInput(_StrictModel):
 
     adjusted_close_prices: Optional[list[FiniteFloat]] = Field(
         default=None,
+        max_length=5000,
         description="Chronological adjusted closing prices strictly up to as_of_date.",
     )
     daily_traded_values: Optional[list[FiniteFloat]] = Field(
         default=None,
+        max_length=5000,
         description="Optional chronological daily traded value (volume * price).",
     )
     current_price: OptionalFiniteFloat = None
@@ -346,7 +348,7 @@ class EquityMarketContextInput(_StrictModel):
     """Optional market index context for 4-state `EquityMarketRegime` classification."""
 
     regime: Optional[EquityMarketRegime] = None
-    index_prices: Optional[list[FiniteFloat]] = None
+    index_prices: Optional[list[FiniteFloat]] = Field(default=None, max_length=5000)
     sigma_low: OptionalFiniteFloat = None
     sigma_high: OptionalFiniteFloat = None
     dd_mild: OptionalFiniteFloat = None

@@ -1,48 +1,159 @@
+import logging
 import re
+import time
 import uuid
+from typing import Optional
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from src.api.v1.endpoints.health import router as health_router
 from src.api.v1.router import api_router
-from src.core.config import get_settings
+from src.core.config import Settings, get_settings
 
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+logger = logging.getLogger("wealthvault.api")
 
 
-def create_app() -> FastAPI:
+class _BodyTooLargeError(Exception):
+    """Internal signal raised when streamed HTTP request body exceeds limit."""
+
+
+def create_app(settings_override: Optional[Settings] = None) -> FastAPI:
     """Application factory for WealthVault-AI FastAPI backend."""
-    settings = get_settings()
+    settings = settings_override or get_settings()
 
+    expose_docs = (
+        settings.ENVIRONMENT != "production"
+        or settings.EXPOSE_API_DOCS_IN_PRODUCTION
+    )
     app = FastAPI(
         title=settings.PROJECT_NAME,
         version=settings.VERSION,
         debug=settings.DEBUG,
-        docs_url="/docs",
-        redoc_url="/redoc",
-        openapi_url="/openapi.json",
+        docs_url="/docs" if expose_docs else None,
+        redoc_url="/redoc" if expose_docs else None,
+        openapi_url="/openapi.json" if expose_docs else None,
     )
 
-    @app.middleware("http")
-    async def attach_request_id(request: Request, call_next):  # type: ignore[no-untyped-def]
-        incoming = request.headers.get("X-Request-ID", "").strip()
-        request_id = incoming if _SAFE_REQUEST_ID_RE.match(incoming) else str(uuid.uuid4())
-        request.state.request_id = request_id
-        response = await call_next(request)
-        response.headers["X-Request-ID"] = request_id
-        return response
-
-    # Set up CORS middleware if origins are configured
-    if settings.ALLOWED_ORIGINS:
+    if settings.TRUSTED_HOSTS:
         app.add_middleware(
-            CORSMiddleware,
-            allow_origins=settings.ALLOWED_ORIGINS,
-            allow_credentials=True,
-            allow_methods=["*"],
-            allow_headers=["*"],
+            TrustedHostMiddleware,
+            allowed_hosts=list(settings.TRUSTED_HOSTS),
         )
 
-    # Top-level direct health check: GET /health
+    if settings.ALLOWED_ORIGINS:
+        allow_credentials = (
+            settings.CORS_ALLOW_CREDENTIALS
+            and "*" not in settings.ALLOWED_ORIGINS
+        )
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(settings.ALLOWED_ORIGINS),
+            allow_credentials=allow_credentials,
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=["Content-Type", "Authorization", "X-Request-ID"],
+        )
+
+    @app.middleware("http")
+    async def request_guard_and_headers(request: Request, call_next):  # type: ignore[no-untyped-def]
+        start = time.perf_counter()
+        incoming_id = request.headers.get("X-Request-ID", "").strip()
+        request_id = (
+            incoming_id
+            if _SAFE_REQUEST_ID_RE.match(incoming_id)
+            else str(uuid.uuid4())
+        )
+        request.state.request_id = request_id
+
+        max_bytes = settings.MAX_REQUEST_BODY_BYTES
+        content_length_raw = request.headers.get("Content-Length")
+        if content_length_raw is not None:
+            try:
+                content_length = int(content_length_raw)
+            except ValueError:
+                return JSONResponse(
+                    status_code=400,
+                    content={"detail": "Invalid Content-Length header.", "request_id": request_id},
+                    headers={"X-Request-ID": request_id},
+                )
+            if content_length > max_bytes:
+                return JSONResponse(
+                    status_code=413,
+                    content={
+                        "detail": f"Request payload exceeds {max_bytes} byte limit.",
+                        "request_id": request_id,
+                    },
+                    headers={"X-Request-ID": request_id},
+                )
+
+        received = 0
+        original_receive = request._receive
+
+        async def bounded_receive():  # type: ignore[no-untyped-def]
+            nonlocal received
+            message = await original_receive()
+            if message.get("type") == "http.request":
+                chunk = message.get("body", b"")
+                received += len(chunk)
+                if received > max_bytes:
+                    raise _BodyTooLargeError()
+            return message
+
+        request._receive = bounded_receive
+
+        try:
+            response = await call_next(request)
+        except _BodyTooLargeError:
+            response = JSONResponse(
+                status_code=413,
+                content={
+                    "detail": f"Request payload exceeds {max_bytes} byte limit.",
+                    "request_id": request_id,
+                },
+            )
+
+        response.headers["X-Request-ID"] = request_id
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+        if request.url.path.startswith(settings.API_V1_STR):
+            response.headers["Cache-Control"] = "no-store"
+
+        duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
+        logger.info(
+            "http_request method=%s path=%s status=%s duration_ms=%s request_id=%s",
+            request.method,
+            request.url.path,
+            response.status_code,
+            duration_ms,
+            request_id,
+        )
+        return response
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        request_id = getattr(request.state, "request_id", str(uuid.uuid4()))
+        logger.error(
+            "unhandled_exception type=%s path=%s request_id=%s",
+            type(exc).__name__,
+            request.url.path,
+            request_id,
+        )
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error.", "request_id": request_id},
+            headers={
+                "X-Request-ID": request_id,
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "DENY",
+            },
+        )
+
+    # Top-level health/readiness probes: GET /health, GET /ready
     app.include_router(health_router)
 
     # Versioned API routes: e.g. GET /api/v1/health

@@ -108,8 +108,8 @@ class MarketBetaInput(_StrictModel):
     """Company vs benchmark adjusted price series for Beta calculation."""
 
     benchmark_name: str = Field(..., min_length=1, max_length=64)
-    company_prices: list[DatedPricePoint] = Field(..., min_length=2)
-    benchmark_prices: list[DatedPricePoint] = Field(..., min_length=2)
+    company_prices: list[DatedPricePoint] = Field(..., min_length=2, max_length=5000)
+    benchmark_prices: list[DatedPricePoint] = Field(..., min_length=2, max_length=5000)
     min_matched_returns: int = Field(default=60, ge=5, le=2000)
 
 
@@ -336,9 +336,13 @@ class CompanyHealthAssessmentRequest(_StrictModel):
     available_as_of: date
     sector_code: str = Field(default="NON_FINANCIAL_GENERAL", min_length=1, max_length=64)
     industry_code: Optional[str] = Field(default=None, max_length=64)
-    peer_observations: list[PeerMetricObservation] = Field(default_factory=list)
+    peer_observations: list[PeerMetricObservation] = Field(
+        default_factory=list, max_length=2000
+    )
     beta_market_input: Optional[MarketBetaInput] = None
-    quarterly_history: Optional[list[QuarterlyPeriodSnapshot]] = None
+    quarterly_history: Optional[list[QuarterlyPeriodSnapshot]] = Field(
+        default=None, max_length=40
+    )
     disclosures: OfficialDisclosureFlags = Field(default_factory=OfficialDisclosureFlags)
     health_policy: HealthScoringPolicyConfig = Field(default_factory=HealthScoringPolicyConfig)
 
