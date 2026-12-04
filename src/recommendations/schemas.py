@@ -63,15 +63,15 @@ class GoldRiskInput(_StrictModel):
     """Block 2 risk & hedging inputs (§2.1, §2.2, §4)."""
 
     volatility_score: OptionalFiniteFloat = Field(default=None, ge=0.0, le=1.0)
-    gold_close_prices_1y: Optional[list[FiniteFloat]] = None
+    gold_close_prices_1y: Optional[list[FiniteFloat]] = Field(default=None, max_length=5000)
     max_drawdown_1y: OptionalFiniteFloat = Field(
         default=None,
         ge=0.0,
         le=1.0,
         description="Non-negative 1Y max drawdown magnitude in [0, 1] per DEC-J01.",
     )
-    gold_daily_returns_3y: Optional[list[FiniteFloat]] = None
-    equity_daily_returns_3y: Optional[list[FiniteFloat]] = None
+    gold_daily_returns_3y: Optional[list[FiniteFloat]] = Field(default=None, max_length=5000)
+    equity_daily_returns_3y: Optional[list[FiniteFloat]] = Field(default=None, max_length=5000)
     tail_corr_gold_equity: OptionalFiniteFloat = Field(default=None, ge=-1.0, le=1.0)
 
     @model_validator(mode="after")
@@ -108,7 +108,7 @@ class GoldModelQualityInput(_StrictModel):
 
     mape: OptionalFiniteFloat = Field(default=None, ge=0.0)
     volatility_score: OptionalFiniteFloat = Field(default=None, ge=0.0, le=1.0)
-    error_series: Optional[list[FiniteFloat]] = None
+    error_series: Optional[list[FiniteFloat]] = Field(default=None, max_length=5000)
     current_price: OptionalFiniteFloat = Field(default=None, gt=0.0)
     coverage_years: OptionalFiniteFloat = Field(default=None, ge=0.0)
     regime_match_score: OptionalFiniteFloat = Field(default=None, ge=0.0, le=1.0)

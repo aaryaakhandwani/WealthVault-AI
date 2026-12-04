@@ -153,11 +153,17 @@ class PortfolioValuationRequest(_StrictModel):
     portfolio_id: str = Field(..., min_length=1, max_length=64)
     valuation_date: date
     output_unit_scale: UnitScale = UnitScale.RUPEES
-    holdings: list[HoldingPositionInput] = Field(..., min_length=1)
-    historical_snapshots: Optional[list[PortfolioSnapshotPoint]] = None
-    correlation_assets: Optional[list[str]] = None
-    correlation_matrix: Optional[list[list[FiniteFloat]]] = None
-    benchmark_weights: Optional[dict[str, FiniteFloat]] = None
+    holdings: list[HoldingPositionInput] = Field(..., min_length=1, max_length=2000)
+    historical_snapshots: Optional[list[PortfolioSnapshotPoint]] = Field(
+        default=None, max_length=5000
+    )
+    correlation_assets: Optional[list[str]] = Field(default=None, max_length=500)
+    correlation_matrix: Optional[list[list[FiniteFloat]]] = Field(
+        default=None, max_length=500
+    )
+    benchmark_weights: Optional[dict[str, FiniteFloat]] = Field(
+        default=None, max_length=2000
+    )
     construction_config: Optional[PortfolioConstructionConfig] = None
     gross_expected_or_realized_return: OptionalFiniteFloat = Field(default=None, ge=-1.0)
 

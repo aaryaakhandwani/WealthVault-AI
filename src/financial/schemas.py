@@ -260,7 +260,9 @@ class FinancialAnalysisRequest(_StrictModel):
     previous_balance_sheet: Optional[BalanceSheetInputs] = None
     previous_income_statement: Optional[IncomeStatementInputs] = None
     previous_cash_flow: Optional[CashFlowInputs] = None
-    historical_annual_revenues: Optional[list[AnnualRevenuePoint]] = None
+    historical_annual_revenues: Optional[list[AnnualRevenuePoint]] = Field(
+        default=None, max_length=50
+    )
     market_data: Optional[MarketDataInputs] = None
     include_lease_liabilities_in_debt: bool = True
     policy: FinancialPolicyConfig = Field(default_factory=FinancialPolicyConfig)
