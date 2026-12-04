@@ -41,3 +41,19 @@ def test_api_v1_health_endpoint(client):
     assert data["environment"] == settings.ENVIRONMENT
     assert data["version"] == settings.VERSION
     assert "timestamp" in data
+
+
+def test_readiness_and_request_id_middleware(client):
+    """Verify /ready endpoints and safe X-Request-ID propagation/sanitization."""
+    res_root = client.get("/ready", headers={"X-Request-ID": "trace-abc-123"})
+    assert res_root.status_code == 200
+    assert res_root.headers["X-Request-ID"] == "trace-abc-123"
+    assert res_root.json()["status"] == "ready"
+    assert res_root.json()["registered_routes"] > 5
+
+    settings = get_settings()
+    res_v1 = client.get(f"{settings.API_V1_STR}/ready", headers={"X-Request-ID": "invalid\r\nid"})
+    assert res_v1.status_code == 200
+    assert res_v1.json()["status"] == "ready"
+    assert res_v1.headers["X-Request-ID"] != "invalid\r\nid"
+    assert len(res_v1.headers["X-Request-ID"]) >= 16
