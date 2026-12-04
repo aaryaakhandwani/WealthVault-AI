@@ -10,6 +10,8 @@ COPY requirements.txt .
 RUN pip install --upgrade pip && pip install -r requirements.txt
 
 COPY pyproject.toml .
+COPY alembic.ini .
+COPY alembic ./alembic
 COPY src ./src
 
 RUN useradd --create-home --shell /usr/sbin/nologin appuser && \
