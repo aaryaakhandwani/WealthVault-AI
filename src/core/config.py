@@ -49,6 +49,12 @@ class Settings(BaseSettings):
     OIDC_SCOPE_CLAIM: str = "scope"
     OIDC_JWKS_CACHE_TTL_SECONDS: int = Field(default=300, ge=30, le=86400)
 
+    # Tenant-aware PostgreSQL 15/16 + SQLAlchemy 2.x persistence
+    DATABASE_URL: Optional[str] = None
+    DATABASE_POOL_SIZE: int = Field(default=5, ge=1, le=100)
+    DATABASE_MAX_OVERFLOW: int = Field(default=10, ge=0, le=100)
+    DATABASE_ECHO: bool = False
+
     @field_validator("ENVIRONMENT", "AUTH_ENFORCEMENT_MODE", mode="before")
     @classmethod
     def normalize_environment(cls, value: Union[str, None]) -> str:
@@ -56,7 +62,7 @@ class Settings(BaseSettings):
             return value.strip().lower()
         return value  # type: ignore[return-value]
 
-    @field_validator("OIDC_ISSUER", "OIDC_AUDIENCE", "OIDC_JWKS_URL", mode="before")
+    @field_validator("OIDC_ISSUER", "OIDC_AUDIENCE", "OIDC_JWKS_URL", "DATABASE_URL", mode="before")
     @classmethod
     def normalize_optional_oidc_str(cls, value: Optional[str]) -> Optional[str]:
         if isinstance(value, str):
@@ -113,6 +119,10 @@ class Settings(BaseSettings):
             if self.OIDC_JWKS_URL is not None and not self.OIDC_JWKS_URL.lower().startswith("https://"):
                 raise ValueError(
                     "OIDC_JWKS_URL must use https:// when ENVIRONMENT=production."
+                )
+            if self.DATABASE_URL is not None and self.DATABASE_URL.lower().startswith("sqlite"):
+                raise ValueError(
+                    "SQLite DATABASE_URL is not permitted in production; use PostgreSQL."
                 )
         return self
 

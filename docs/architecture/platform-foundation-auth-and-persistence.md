@@ -4,14 +4,15 @@ This document accompanies [`src/core/security.py`](../../src/core/security.py) a
 
 ---
 
-## 1. Provider-Neutral Code Foundations Implemented Now
+## 1. Reversible Defaults Implemented Now
 
-1. **Auth Boundary ([`src/core/security.py`](../../src/core/security.py)):**
-   - Defines `AuthPrincipal(subject, auth_mechanism, scopes, tenant_id, is_authenticated)`, `AuthVerifier` protocol, `get_current_principal`, and `require_scopes(...)`.
-   - `AUTH_ENFORCEMENT_MODE` defaults to `"disabled"` for existing stateless callers; setting `"required"` fails closed at startup unless an explicit `AuthVerifier` is injected into `create_app(..., auth_verifier=...)`.
+1. **Auth Boundary & OIDC/JWKS Verifier ([`src/core/security.py`](../../src/core/security.py)):**
+   - Defines `AuthPrincipal(subject, auth_mechanism, scopes, tenant_id, is_authenticated)`, `AuthVerifier` protocol, `OidcJwtAuthVerifier` (asymmetric `RS256`/`ES256` JWKS verification via `OIDC_ISSUER`/`OIDC_AUDIENCE`/`OIDC_JWKS_URL`), `get_current_principal`, and `require_scopes(...)`.
+   - `AUTH_ENFORCEMENT_MODE` defaults to `"disabled"` in `development`/`staging` for backward compatibility, while `ENVIRONMENT="production"` fails closed unless `AUTH_ENFORCEMENT_MODE="required"`, HTTPS JWKS URL (if set), and valid asymmetric algorithms are supplied.
    - Top-level infrastructure probes (`GET /health`, `GET /ready`) remain accessible while `/api/v1/*` enforces the registered `AuthVerifier`.
-2. **Persistence & Audit Contracts ([`src/core/persistence.py`](../../src/core/persistence.py)):**
-   - Defines `compute_canonical_payload_digest(payload)` (deterministic SHA-256 over canonical JSON), `CalculationAuditRecord`, `ChurnStateSnapshot`, `AuditLedgerRepository`, `ChurnStateRepository` (strict `evaluated_on <= as_of_date` point-in-time invariant), `UnitOfWork`, and atomic `InMemoryUnitOfWork` for unit tests.
+2. **Tenant-Isolated PostgreSQL / SQLAlchemy 2.x / Alembic Persistence ([`src/core/persistence.py`](../../src/core/persistence.py), [`src/db/`](../../src/db/), [`alembic/`](../../alembic/)):**
+   - Enforces non-empty `tenant_id` on every read and write across `input_snapshots`, `calculation_audit_runs` (with SHA-256 canonical input digest and `(tenant_id, engine_name, idempotency_key)` conflict detection), `churn_state_history`, and `portfolio_snapshots` (`SQLite` rejected when `ENVIRONMENT="production"`).
+   - Provides transactional `SqlAlchemyUnitOfWork` (PostgreSQL 15/16 default; SQLite only for tests) and reversible migration `0001_initial_tenant_persistence` plus `docker-compose.yml`.
 
 ---
 

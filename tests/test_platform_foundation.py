@@ -121,7 +121,7 @@ def test_canonical_payload_digest_determinism_across_dicts_and_models() -> None:
 
 
 def test_in_memory_unit_of_work_commit_rollback_and_point_in_time_churn() -> None:
-    """Verify transactional rollback discards staged writes and churn lookup respects as_of_date."""
+    """Verify transactional rollback, tenant isolation, and point-in-time churn lookup."""
     audit_store: list[CalculationAuditRecord] = []
     churn_store: list[ChurnStateSnapshot] = []
 
@@ -129,6 +129,7 @@ def test_in_memory_unit_of_work_commit_rollback_and_point_in_time_churn() -> Non
     with InMemoryUnitOfWork(audit_store, churn_store) as uow:
         uow.audit_ledger.record_run(
             CalculationAuditRecord(
+                tenant_id="tenant-a",
                 engine_name="equity_scoring",
                 engine_version="1.0.0",
                 config_version="cfg-1",
@@ -139,6 +140,7 @@ def test_in_memory_unit_of_work_commit_rollback_and_point_in_time_churn() -> Non
         )
         uow.churn_states.save_state(
             ChurnStateSnapshot(
+                tenant_id="tenant-a",
                 entity_id="TCS",
                 engine_name="equity_scoring",
                 decision_score=0.82,
@@ -150,10 +152,11 @@ def test_in_memory_unit_of_work_commit_rollback_and_point_in_time_churn() -> Non
     assert audit_store == []
     assert churn_store == []
 
-    # Committed UoW saves states; point-in-time query blocks future leakage
+    # Committed UoW saves states; point-in-time query blocks future leakage & cross-tenant access
     with InMemoryUnitOfWork(audit_store, churn_store) as uow:
         uow.churn_states.save_state(
             ChurnStateSnapshot(
+                tenant_id="tenant-a",
                 entity_id="TCS",
                 engine_name="equity_scoring",
                 decision_score=0.65,
@@ -163,6 +166,7 @@ def test_in_memory_unit_of_work_commit_rollback_and_point_in_time_churn() -> Non
         )
         uow.churn_states.save_state(
             ChurnStateSnapshot(
+                tenant_id="tenant-a",
                 entity_id="TCS",
                 engine_name="equity_scoring",
                 decision_score=0.85,
@@ -174,14 +178,31 @@ def test_in_memory_unit_of_work_commit_rollback_and_point_in_time_churn() -> Non
 
     reader_uow = InMemoryUnitOfWork(audit_store, churn_store)
     pit_june = reader_uow.churn_states.get_latest_state(
-        "TCS", "equity_scoring", as_of_date=date(2026, 6, 30)
+        tenant_id="tenant-a",
+        entity_id="TCS",
+        engine_name="equity_scoring",
+        as_of_date=date(2026, 6, 30),
     )
     assert pit_june is not None
     assert pit_june.recommendation == "HOLD"
     assert pit_june.evaluated_on == date(2026, 6, 1)
 
     pit_aug = reader_uow.churn_states.get_latest_state(
-        "TCS", "equity_scoring", as_of_date=date(2026, 8, 1)
+        tenant_id="tenant-a",
+        entity_id="TCS",
+        engine_name="equity_scoring",
+        as_of_date=date(2026, 8, 1),
     )
     assert pit_aug is not None
     assert pit_aug.recommendation == "BUY"
+
+    # Cross-tenant read must return None
+    assert (
+        reader_uow.churn_states.get_latest_state(
+            tenant_id="tenant-b",
+            entity_id="TCS",
+            engine_name="equity_scoring",
+            as_of_date=date(2026, 8, 1),
+        )
+        is None
+    )

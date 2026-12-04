@@ -1,8 +1,10 @@
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from src.core.config import Settings, get_settings
+from src.db.session import check_database_health
 
 router = APIRouter()
 
@@ -17,12 +19,13 @@ class HealthResponse(BaseModel):
 
 
 class ReadinessResponse(BaseModel):
-    """Structured service readiness response verifying registered API routes."""
+    """Structured service readiness response verifying registered API routes and DB."""
 
     status: str = Field(..., examples=["ready"])
     environment: str
     version: str
     registered_routes: int
+    database: str = Field(default="not_configured", examples=["ok", "not_configured", "unavailable"])
     timestamp: datetime
 
 
@@ -47,19 +50,33 @@ async def get_health(settings: Settings = Depends(get_settings)) -> HealthRespon
     "/ready",
     response_model=ReadinessResponse,
     summary="Service Readiness Check",
-    description="Confirms application routers are initialized and ready to serve requests.",
+    description="Confirms application routers and optional configured DB are ready to serve requests.",
     tags=["System"],
 )
 async def get_readiness(
     request: Request,
     settings: Settings = Depends(get_settings),
-) -> ReadinessResponse:
-    """Return application readiness details including active route count."""
+) -> JSONResponse:
+    """Return readiness status, probing database connectivity when `db_engine` is configured."""
     route_count = len(getattr(request.app, "routes", ()))
-    return ReadinessResponse(
-        status="ready" if route_count > 0 else "degraded",
+    db_engine = getattr(request.app.state, "db_engine", None)
+    db_status = "not_configured"
+    is_ready = route_count > 0
+    if db_engine is not None:
+        db_ok, _ = check_database_health(db_engine)
+        db_status = "ok" if db_ok else "unavailable"
+        if not db_ok:
+            is_ready = False
+
+    payload = ReadinessResponse(
+        status="ready" if is_ready else "degraded",
         environment=settings.ENVIRONMENT,
         version=settings.VERSION,
         registered_routes=route_count,
+        database=db_status,
         timestamp=datetime.now(timezone.utc),
+    )
+    return JSONResponse(
+        status_code=200 if is_ready else 503,
+        content=payload.model_dump(mode="json"),
     )

@@ -13,6 +13,7 @@ from src.api.v1.endpoints.health import router as health_router
 from src.api.v1.router import api_router
 from src.core.config import Settings, get_settings
 from src.core.security import AuthVerifier, OidcJwtAuthVerifier, get_current_principal
+from src.db.session import create_db_engine, create_session_factory
 
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 logger = logging.getLogger("wealthvault.api")
@@ -25,6 +26,7 @@ class _BodyTooLargeError(Exception):
 def create_app(
     settings_override: Optional[Settings] = None,
     auth_verifier: Optional[AuthVerifier] = None,
+    db_engine: Optional[object] = None,
 ) -> FastAPI:
     """Application factory for WealthVault-AI FastAPI backend."""
     settings = settings_override or get_settings()
@@ -65,6 +67,21 @@ def create_app(
     )
     app.state.auth_enforcement_mode = settings.AUTH_ENFORCEMENT_MODE
     app.state.auth_verifier = resolved_verifier
+
+    resolved_engine = db_engine
+    if resolved_engine is None and settings.DATABASE_URL:
+        resolved_engine = create_db_engine(
+            settings.DATABASE_URL,
+            pool_size=settings.DATABASE_POOL_SIZE,
+            max_overflow=settings.DATABASE_MAX_OVERFLOW,
+            echo=settings.DATABASE_ECHO,
+        )
+    app.state.db_engine = resolved_engine
+    app.state.db_session_factory = (
+        create_session_factory(resolved_engine)  # type: ignore[arg-type]
+        if resolved_engine is not None
+        else None
+    )
 
     if settings.TRUSTED_HOSTS:
         app.add_middleware(
