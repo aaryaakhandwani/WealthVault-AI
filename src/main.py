@@ -4,7 +4,7 @@ import time
 import uuid
 from typing import Optional
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -12,6 +12,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from src.api.v1.endpoints.health import router as health_router
 from src.api.v1.router import api_router
 from src.core.config import Settings, get_settings
+from src.core.security import AuthVerifier, get_current_principal
 
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 logger = logging.getLogger("wealthvault.api")
@@ -21,9 +22,16 @@ class _BodyTooLargeError(Exception):
     """Internal signal raised when streamed HTTP request body exceeds limit."""
 
 
-def create_app(settings_override: Optional[Settings] = None) -> FastAPI:
+def create_app(
+    settings_override: Optional[Settings] = None,
+    auth_verifier: Optional[AuthVerifier] = None,
+) -> FastAPI:
     """Application factory for WealthVault-AI FastAPI backend."""
     settings = settings_override or get_settings()
+    if settings.AUTH_ENFORCEMENT_MODE == "required" and auth_verifier is None:
+        raise ValueError(
+            "AUTH_ENFORCEMENT_MODE='required' requires an explicit AuthVerifier instance."
+        )
 
     expose_docs = (
         settings.ENVIRONMENT != "production"
@@ -37,6 +45,8 @@ def create_app(settings_override: Optional[Settings] = None) -> FastAPI:
         redoc_url="/redoc" if expose_docs else None,
         openapi_url="/openapi.json" if expose_docs else None,
     )
+    app.state.auth_enforcement_mode = settings.AUTH_ENFORCEMENT_MODE
+    app.state.auth_verifier = auth_verifier
 
     if settings.TRUSTED_HOSTS:
         app.add_middleware(
@@ -153,11 +163,15 @@ def create_app(settings_override: Optional[Settings] = None) -> FastAPI:
             },
         )
 
-    # Top-level health/readiness probes: GET /health, GET /ready
+    # Top-level health/readiness probes remain unauthenticated for infra probes: GET /health, GET /ready
     app.include_router(health_router)
 
-    # Versioned API routes: e.g. GET /api/v1/health
-    app.include_router(api_router, prefix=settings.API_V1_STR)
+    # Versioned API routes enforce AuthVerifier when AUTH_ENFORCEMENT_MODE='required'
+    app.include_router(
+        api_router,
+        prefix=settings.API_V1_STR,
+        dependencies=[Depends(get_current_principal)],
+    )
 
     return app
 

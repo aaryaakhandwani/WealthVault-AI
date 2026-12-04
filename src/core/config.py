@@ -25,8 +25,9 @@ class Settings(BaseSettings):
     TRUSTED_HOSTS: Union[List[str], str] = []
     EXPOSE_API_DOCS_IN_PRODUCTION: bool = False
     MAX_REQUEST_BODY_BYTES: int = Field(default=10_485_760, ge=1024, le=104_857_600)
+    AUTH_ENFORCEMENT_MODE: Literal["disabled", "required"] = "disabled"
 
-    @field_validator("ENVIRONMENT", mode="before")
+    @field_validator("ENVIRONMENT", "AUTH_ENFORCEMENT_MODE", mode="before")
     @classmethod
     def normalize_environment(cls, value: Union[str, None]) -> str:
         if isinstance(value, str):
