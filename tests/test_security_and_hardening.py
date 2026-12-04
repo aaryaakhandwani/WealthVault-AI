@@ -8,16 +8,34 @@ from pydantic import ValidationError
 import pytest
 
 from src.core.config import Settings
+from src.core.security import AuthPrincipal
 from src.main import create_app
 
 
-def test_production_settings_reject_debug_and_wildcard_cors() -> None:
+class _TestProdVerifier:
+    async def verify(self, request):  # type: ignore[no-untyped-def]
+        return AuthPrincipal(
+            subject="prod-test-user",
+            auth_mechanism="test",
+            is_authenticated=True,
+        )
+
+
+def test_production_settings_reject_debug_wildcard_cors_and_disabled_auth() -> None:
     """Fail closed when unsafe dev toggles are configured for production or credentialed CORS."""
     with pytest.raises(ValidationError, match="DEBUG=true is not permitted"):
-        Settings(ENVIRONMENT="production", DEBUG=True)
+        Settings(ENVIRONMENT="production", DEBUG=True, AUTH_ENFORCEMENT_MODE="required")
 
     with pytest.raises(ValidationError, match="Wildcard '\\*' in ALLOWED_ORIGINS"):
-        Settings(ENVIRONMENT="production", DEBUG=False, ALLOWED_ORIGINS=["*"])
+        Settings(
+            ENVIRONMENT="production",
+            DEBUG=False,
+            ALLOWED_ORIGINS=["*"],
+            AUTH_ENFORCEMENT_MODE="required",
+        )
+
+    with pytest.raises(ValidationError, match="AUTH_ENFORCEMENT_MODE='required' is mandatory"):
+        Settings(ENVIRONMENT="production", DEBUG=False, AUTH_ENFORCEMENT_MODE="disabled")
 
     with pytest.raises(ValidationError, match="CORS_ALLOW_CREDENTIALS=true"):
         Settings(
@@ -32,10 +50,14 @@ def test_production_app_hides_docs_and_sets_security_headers() -> None:
     prod_settings = Settings(
         ENVIRONMENT="production",
         DEBUG=False,
+        AUTH_ENFORCEMENT_MODE="required",
         ALLOWED_ORIGINS=["https://app.wealthvault.example"],
         EXPOSE_API_DOCS_IN_PRODUCTION=False,
     )
-    prod_app = create_app(settings_override=prod_settings)
+    prod_app = create_app(
+        settings_override=prod_settings,
+        auth_verifier=_TestProdVerifier(),
+    )
     with TestClient(prod_app) as client:
         assert client.get("/docs").status_code == 404
         assert client.get("/redoc").status_code == 404
@@ -74,7 +96,14 @@ def test_trusted_hosts_and_body_size_limits() -> None:
 
 def test_unhandled_exception_does_not_leak_internal_details() -> None:
     """Global exception handler must return generic 500 JSON + request_id without leaking internals."""
-    app = create_app(settings_override=Settings(ENVIRONMENT="production", DEBUG=False))
+    app = create_app(
+        settings_override=Settings(
+            ENVIRONMENT="production",
+            DEBUG=False,
+            AUTH_ENFORCEMENT_MODE="required",
+        ),
+        auth_verifier=_TestProdVerifier(),
+    )
     faulty = APIRouter()
 
     @faulty.get("/__boom_test")

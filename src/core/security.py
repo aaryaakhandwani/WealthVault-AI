@@ -1,15 +1,19 @@
-"""Provider-neutral authentication and authorization boundary for WealthVault-AI.
+"""Provider-neutral authentication and standards-based OIDC/JWKS JWT verifier.
 
-Defines generic `AuthPrincipal` and `AuthVerifier` protocol abstractions without
-locking in any specific identity provider (OIDC/JWKS/API-key/mTLS) or tenant model.
+Defines `AuthPrincipal` and `AuthVerifier` protocol abstractions plus an explicit
+standards-based `OidcJwtAuthVerifier` configured strictly via caller/env
+issuer, audience, and JWKS URL (no hardcoded IdP vendor, secrets, or credentials).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable, Optional, Protocol, runtime_checkable
+from typing import Any, Callable, Optional, Protocol, Sequence, runtime_checkable
 
+import anyio
+import jwt
 from fastapi import Depends, HTTPException, Request
+from jwt import PyJWKClient, PyJWKClientConnectionError, PyJWTError
 
 
 @dataclass(frozen=True)
@@ -39,6 +43,10 @@ class AuthorizationDeniedError(Exception):
     """Raised when an authenticated principal lacks required privileges."""
 
 
+class AuthProviderUnavailableError(Exception):
+    """Raised when the external authentication provider / JWKS endpoint is unreachable."""
+
+
 @runtime_checkable
 class AuthVerifier(Protocol):
     """Provider-neutral verification seam for FastAPI request authentication."""
@@ -62,6 +70,114 @@ class DisabledAuthVerifier:
         )
 
 
+class OidcJwtAuthVerifier:
+    """Standards-based OIDC/JWKS Bearer JWT verifier with strict asymmetric key checks."""
+
+    def __init__(
+        self,
+        *,
+        issuer: str,
+        audience: str,
+        jwks_url: Optional[str] = None,
+        jwk_client: Optional[PyJWKClient] = None,
+        algorithms: Sequence[str] = ("RS256", "ES256"),
+        tenant_claim: str = "tenant_id",
+        scope_claim: str = "scope",
+        jwks_cache_ttl_seconds: int = 300,
+    ) -> None:
+        clean_issuer = issuer.strip()
+        clean_audience = audience.strip()
+        if not clean_issuer or not clean_audience:
+            raise ValueError("issuer and audience must be non-empty.")
+        if jwk_client is None:
+            if not jwks_url or not jwks_url.strip():
+                raise ValueError("Either jwks_url or jwk_client must be supplied.")
+            jwk_client = PyJWKClient(
+                jwks_url.strip(),
+                cache_jwk_set=True,
+                lifespan=jwks_cache_ttl_seconds,
+                timeout=5,
+            )
+        if not algorithms:
+            raise ValueError("algorithms must contain at least one asymmetric JWT algorithm.")
+
+        self.issuer = clean_issuer
+        self.audience = clean_audience
+        self.jwk_client = jwk_client
+        self.algorithms = tuple(algorithms)
+        self.tenant_claim = tenant_claim
+        self.scope_claim = scope_claim
+
+    async def verify(self, request: Request) -> AuthPrincipal:
+        """Extract Bearer JWT, verify JWKS signature/claims, and build `AuthPrincipal`."""
+        auth_header = request.headers.get("Authorization")
+        if not auth_header:
+            raise AuthenticationRequiredError("Missing Authorization Bearer header.")
+        parts = auth_header.strip().split(None, 1)
+        if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
+            raise AuthenticationRequiredError("Authorization header must use Bearer scheme.")
+        token = parts[1].strip()
+
+        try:
+            header = jwt.get_unverified_header(token)
+        except PyJWTError as exc:
+            raise AuthenticationRequiredError("Malformed JWT header.") from exc
+
+        alg = header.get("alg")
+        if not isinstance(alg, str) or alg not in self.algorithms:
+            raise AuthenticationRequiredError("Unsupported or disallowed JWT signing algorithm.")
+
+        try:
+            signing_key = await anyio.to_thread.run_sync(
+                self.jwk_client.get_signing_key_from_jwt, token
+            )
+            claims: dict[str, Any] = jwt.decode(
+                token,
+                signing_key.key,
+                algorithms=list(self.algorithms),
+                issuer=self.issuer,
+                audience=self.audience,
+                options={"require": ["exp", "sub", "iss", "aud"]},
+            )
+        except PyJWKClientConnectionError as exc:
+            raise AuthProviderUnavailableError("Unable to reach OIDC JWKS endpoint.") from exc
+        except PyJWTError as exc:
+            raise AuthenticationRequiredError("Invalid or expired bearer token.") from exc
+
+        subject = claims.get("sub")
+        if not isinstance(subject, str) or not subject.strip():
+            raise AuthenticationRequiredError("JWT token missing valid subject claim.")
+
+        raw_tenant = claims.get(self.tenant_claim)
+        tenant_id = (
+            raw_tenant.strip()
+            if isinstance(raw_tenant, str) and raw_tenant.strip()
+            else None
+        )
+
+        scopes: set[str] = set()
+        raw_scope = claims.get(self.scope_claim)
+        if isinstance(raw_scope, str):
+            scopes.update(s for s in raw_scope.split() if s)
+        elif isinstance(raw_scope, (list, tuple)):
+            scopes.update(str(s).strip() for s in raw_scope if str(s).strip())
+        # Optional standard Azure/Okta `scp` list support when scope_claim != 'scp'
+        if self.scope_claim != "scp" and "scp" in claims:
+            raw_scp = claims["scp"]
+            if isinstance(raw_scp, (list, tuple)):
+                scopes.update(str(s).strip() for s in raw_scp if str(s).strip())
+            elif isinstance(raw_scp, str):
+                scopes.update(s for s in raw_scp.split() if s)
+
+        return AuthPrincipal(
+            subject=subject.strip(),
+            auth_mechanism="oidc_jwt",
+            scopes=frozenset(scopes),
+            tenant_id=tenant_id,
+            is_authenticated=True,
+        )
+
+
 async def get_current_principal(request: Request) -> AuthPrincipal:
     """Resolve `AuthPrincipal` using app-configured verifier with fail-closed enforcement."""
     mode: str = getattr(request.app.state, "auth_enforcement_mode", "disabled")
@@ -75,21 +191,36 @@ async def get_current_principal(request: Request) -> AuthPrincipal:
             )
         try:
             principal = await verifier.verify(request)
+        except AuthProviderUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except AuthenticationRequiredError as exc:
-            raise HTTPException(status_code=401, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=401,
+                detail=str(exc),
+                headers={"WWW-Authenticate": "Bearer"},
+            ) from exc
         except AuthorizationDeniedError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         if not principal.is_authenticated:
-            raise HTTPException(status_code=401, detail="Authentication required.")
+            raise HTTPException(
+                status_code=401,
+                detail="Authentication required.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
         request.state.principal = principal
         return principal
 
-    # Optional verifier in non-enforced mode still attaches verified principal when present
     if verifier is not None:
         try:
             principal = await verifier.verify(request)
+        except AuthProviderUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except AuthenticationRequiredError as exc:
-            raise HTTPException(status_code=401, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=401,
+                detail=str(exc),
+                headers={"WWW-Authenticate": "Bearer"},
+            ) from exc
         except AuthorizationDeniedError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         request.state.principal = principal
