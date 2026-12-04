@@ -3,6 +3,8 @@
 from fastapi import APIRouter, HTTPException, status
 
 from src.financial.engine import analyze_company_financials
+from src.financial.equity_schemas import EquityScoringRequest, EquityScoringResponse
+from src.financial.equity_scoring import score_equity_universe
 from src.financial.exceptions import FinancialValidationError
 from src.financial.schemas import FinancialAnalysisRequest, FinancialAnalysisResponse
 
@@ -21,6 +23,23 @@ def analyze_financials(request: FinancialAnalysisRequest) -> FinancialAnalysisRe
         return analyze_company_financials(request)
     except FinancialValidationError as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
+            detail=str(exc),
+        ) from exc
+
+
+@router.post(
+    "/equity/score",
+    response_model=EquityScoringResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Evaluate Multi-Factor Equity Scoring across a point-in-time stock universe",
+)
+def score_equities(request: EquityScoringRequest) -> EquityScoringResponse:
+    """Run Multi-Factor Equity Scoring, macro/regime weighting, and churn control."""
+    try:
+        return score_equity_universe(request)
+    except FinancialValidationError as exc:
+        raise HTTPException(
+            status_code=422,
             detail=str(exc),
         ) from exc
