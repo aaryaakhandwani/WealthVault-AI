@@ -1,8 +1,9 @@
+from contextlib import asynccontextmanager
 import logging
 import re
 import time
 import uuid
-from typing import Optional
+from typing import AsyncIterator, Optional
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -53,6 +54,26 @@ def create_app(
             "or OIDC_ISSUER + OIDC_AUDIENCE + OIDC_JWKS_URL settings."
         )
 
+    created_internal_engine = db_engine is None and settings.DATABASE_URL is not None
+    resolved_engine = db_engine
+    if created_internal_engine and settings.DATABASE_URL is not None:
+        resolved_engine = create_db_engine(
+            settings.DATABASE_URL,
+            pool_size=settings.DATABASE_POOL_SIZE,
+            max_overflow=settings.DATABASE_MAX_OVERFLOW,
+            echo=settings.DATABASE_ECHO,
+        )
+
+    @asynccontextmanager
+    async def lifespan(_fastapi_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            if created_internal_engine and resolved_engine is not None:
+                dispose_fn = getattr(resolved_engine, "dispose", None)
+                if callable(dispose_fn):
+                    dispose_fn()
+
     expose_docs = (
         settings.ENVIRONMENT != "production"
         or settings.EXPOSE_API_DOCS_IN_PRODUCTION
@@ -64,18 +85,10 @@ def create_app(
         docs_url="/docs" if expose_docs else None,
         redoc_url="/redoc" if expose_docs else None,
         openapi_url="/openapi.json" if expose_docs else None,
+        lifespan=lifespan,
     )
     app.state.auth_enforcement_mode = settings.AUTH_ENFORCEMENT_MODE
     app.state.auth_verifier = resolved_verifier
-
-    resolved_engine = db_engine
-    if resolved_engine is None and settings.DATABASE_URL:
-        resolved_engine = create_db_engine(
-            settings.DATABASE_URL,
-            pool_size=settings.DATABASE_POOL_SIZE,
-            max_overflow=settings.DATABASE_MAX_OVERFLOW,
-            echo=settings.DATABASE_ECHO,
-        )
     app.state.db_engine = resolved_engine
     app.state.db_session_factory = (
         create_session_factory(resolved_engine)  # type: ignore[arg-type]
@@ -195,6 +208,8 @@ def create_app(
                 "X-Request-ID": request_id,
                 "X-Content-Type-Options": "nosniff",
                 "X-Frame-Options": "DENY",
+                "Referrer-Policy": "no-referrer",
+                "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
             },
         )
 

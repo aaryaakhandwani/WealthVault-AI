@@ -1,4 +1,6 @@
 from datetime import datetime, timezone
+
+import anyio
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -63,7 +65,7 @@ async def get_readiness(
     db_status = "not_configured"
     is_ready = route_count > 0
     if db_engine is not None:
-        db_ok, _ = check_database_health(db_engine)
+        db_ok, _ = await anyio.to_thread.run_sync(check_database_health, db_engine)
         db_status = "ok" if db_ok else "unavailable"
         if not db_ok:
             is_ready = False
