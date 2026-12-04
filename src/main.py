@@ -12,7 +12,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from src.api.v1.endpoints.health import router as health_router
 from src.api.v1.router import api_router
 from src.core.config import Settings, get_settings
-from src.core.security import AuthVerifier, get_current_principal
+from src.core.security import AuthVerifier, OidcJwtAuthVerifier, get_current_principal
 
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 logger = logging.getLogger("wealthvault.api")
@@ -28,9 +28,27 @@ def create_app(
 ) -> FastAPI:
     """Application factory for WealthVault-AI FastAPI backend."""
     settings = settings_override or get_settings()
-    if settings.AUTH_ENFORCEMENT_MODE == "required" and auth_verifier is None:
+    resolved_verifier = auth_verifier
+    if (
+        resolved_verifier is None
+        and settings.OIDC_ISSUER
+        and settings.OIDC_AUDIENCE
+        and settings.OIDC_JWKS_URL
+    ):
+        resolved_verifier = OidcJwtAuthVerifier(
+            issuer=settings.OIDC_ISSUER,
+            audience=settings.OIDC_AUDIENCE,
+            jwks_url=settings.OIDC_JWKS_URL,
+            algorithms=settings.OIDC_ALGORITHMS,
+            tenant_claim=settings.OIDC_TENANT_CLAIM,
+            scope_claim=settings.OIDC_SCOPE_CLAIM,
+            jwks_cache_ttl_seconds=settings.OIDC_JWKS_CACHE_TTL_SECONDS,
+        )
+
+    if settings.AUTH_ENFORCEMENT_MODE == "required" and resolved_verifier is None:
         raise ValueError(
-            "AUTH_ENFORCEMENT_MODE='required' requires an explicit AuthVerifier instance."
+            "AUTH_ENFORCEMENT_MODE='required' requires an explicit AuthVerifier instance "
+            "or OIDC_ISSUER + OIDC_AUDIENCE + OIDC_JWKS_URL settings."
         )
 
     expose_docs = (
@@ -46,7 +64,7 @@ def create_app(
         openapi_url="/openapi.json" if expose_docs else None,
     )
     app.state.auth_enforcement_mode = settings.AUTH_ENFORCEMENT_MODE
-    app.state.auth_verifier = auth_verifier
+    app.state.auth_verifier = resolved_verifier
 
     if settings.TRUSTED_HOSTS:
         app.add_middleware(

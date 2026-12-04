@@ -1,9 +1,22 @@
 from functools import lru_cache
-from typing import List, Literal, Union
+from typing import List, Literal, Optional, Union
 import json
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_ALLOWED_OIDC_ASYMMETRIC_ALGS = {
+    "RS256",
+    "RS384",
+    "RS512",
+    "PS256",
+    "PS384",
+    "PS512",
+    "ES256",
+    "ES384",
+    "ES512",
+    "EdDSA",
+}
 
 
 class Settings(BaseSettings):
@@ -25,7 +38,16 @@ class Settings(BaseSettings):
     TRUSTED_HOSTS: Union[List[str], str] = []
     EXPOSE_API_DOCS_IN_PRODUCTION: bool = False
     MAX_REQUEST_BODY_BYTES: int = Field(default=10_485_760, ge=1024, le=104_857_600)
+
+    # Provider-neutral auth & standards-based OIDC/JWKS verifier settings
     AUTH_ENFORCEMENT_MODE: Literal["disabled", "required"] = "disabled"
+    OIDC_ISSUER: Optional[str] = None
+    OIDC_AUDIENCE: Optional[str] = None
+    OIDC_JWKS_URL: Optional[str] = None
+    OIDC_ALGORITHMS: Union[List[str], str] = ["RS256", "ES256"]
+    OIDC_TENANT_CLAIM: str = "tenant_id"
+    OIDC_SCOPE_CLAIM: str = "scope"
+    OIDC_JWKS_CACHE_TTL_SECONDS: int = Field(default=300, ge=30, le=86400)
 
     @field_validator("ENVIRONMENT", "AUTH_ENFORCEMENT_MODE", mode="before")
     @classmethod
@@ -34,7 +56,15 @@ class Settings(BaseSettings):
             return value.strip().lower()
         return value  # type: ignore[return-value]
 
-    @field_validator("ALLOWED_ORIGINS", "TRUSTED_HOSTS", mode="before")
+    @field_validator("OIDC_ISSUER", "OIDC_AUDIENCE", "OIDC_JWKS_URL", mode="before")
+    @classmethod
+    def normalize_optional_oidc_str(cls, value: Optional[str]) -> Optional[str]:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped if stripped else None
+        return value
+
+    @field_validator("ALLOWED_ORIGINS", "TRUSTED_HOSTS", "OIDC_ALGORITHMS", mode="before")
     @classmethod
     def parse_string_list(cls, v: Union[str, List[str]]) -> List[str]:
         if isinstance(v, str):
@@ -60,12 +90,29 @@ class Settings(BaseSettings):
             raise ValueError(
                 "CORS_ALLOW_CREDENTIALS=true cannot be combined with wildcard '*' in ALLOWED_ORIGINS."
             )
+        if not self.OIDC_ALGORITHMS:
+            raise ValueError("OIDC_ALGORITHMS cannot be empty.")
+        invalid_algs = [a for a in self.OIDC_ALGORITHMS if a not in _ALLOWED_OIDC_ASYMMETRIC_ALGS]
+        if invalid_algs:
+            raise ValueError(
+                f"Unsupported or insecure OIDC algorithm(s) {invalid_algs}; "
+                "only asymmetric JWKS algorithms (e.g. RS256, ES256) are allowed."
+            )
+
         if self.ENVIRONMENT == "production":
             if self.DEBUG:
                 raise ValueError("DEBUG=true is not permitted when ENVIRONMENT=production.")
             if has_wildcard_origin:
                 raise ValueError(
                     "Wildcard '*' in ALLOWED_ORIGINS is not permitted when ENVIRONMENT=production."
+                )
+            if self.AUTH_ENFORCEMENT_MODE != "required":
+                raise ValueError(
+                    "AUTH_ENFORCEMENT_MODE='required' is mandatory when ENVIRONMENT=production."
+                )
+            if self.OIDC_JWKS_URL is not None and not self.OIDC_JWKS_URL.lower().startswith("https://"):
+                raise ValueError(
+                    "OIDC_JWKS_URL must use https:// when ENVIRONMENT=production."
                 )
         return self
 
