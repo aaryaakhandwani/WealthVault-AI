@@ -19,6 +19,13 @@ from src.portfolio.mf_schemas import (
     MutualFundLayerBreakdown,
 )
 from src.portfolio.mutual_funds import evaluate_mutual_funds
+from src.portfolio.rebalance import (
+    HoldingRebalanceDelta,
+    RebalanceProposalRequest,
+    RebalanceProposalResponse,
+    execute_audited_rebalance_proposal,
+    generate_rebalance_proposal,
+)
 from src.portfolio.schemas import (
     ConstructionResult,
     HoldingPositionInput,
@@ -43,6 +50,7 @@ __all__ = [
     "FundRole",
     "FundTaxCategory",
     "HoldingPositionInput",
+    "HoldingRebalanceDelta",
     "HoldingValuationOutput",
     "InvestorDecisionProfile",
     "MutualFundConfig",
@@ -58,8 +66,12 @@ __all__ = [
     "PortfolioSnapshotPoint",
     "PortfolioValidationError",
     "PortfolioValuationRequest",
+    "RebalanceProposalRequest",
+    "RebalanceProposalResponse",
     "build_portfolio_construction",
     "compute_active_share",
     "evaluate_mutual_funds",
     "evaluate_portfolio",
+    "execute_audited_rebalance_proposal",
+    "generate_rebalance_proposal",
 ]
