@@ -1,15 +1,17 @@
 # WealthVault-AI
 
-AI-powered portfolio intelligence platform for quantitative financial analysis, equity scoring, risk analytics, smart liquidation, multi-asset portfolio construction, and asset-level recommendations.
+AI-powered portfolio intelligence platform for quantitative financial analysis, equity scoring, risk analytics, smart liquidation, multi-asset portfolio construction & proposal-only rebalancing, and asset-level recommendations.
 
 ---
 
 ## Architecture & Project Structure
 
-The project follows a modular Python package architecture separating core configuration, FastAPI routing, and quantitative financial computation engines:
+The project follows a modular Python package architecture separating core security/persistence/ingestion infrastructure, database models & migrations, FastAPI routing, and quantitative financial computation engines:
 
 ```text
 WealthVault-AI/
+├── alembic/                            # Alembic migration environment & baseline schema (0001)
+├── docker-compose.yml                  # PostgreSQL 16 + migrate + FastAPI stack
 ├── src/
 │   ├── api/
 │   │   └── v1/
@@ -17,21 +19,26 @@ WealthVault-AI/
 │   │       │   ├── financial.py        # /financial/analyze, /equity/score, /health-score
 │   │       │   ├── health.py           # /health & /ready (+ /api/v1/*)
 │   │       │   ├── liquidation.py      # /liquidation/plan & /calibration-diagnostics
-│   │       │   ├── portfolio.py        # /portfolio/analyze & /portfolio/mutual-funds/evaluate
+│   │       │   ├── portfolio.py        # /portfolio/analyze, /mutual-funds/evaluate, /rebalance-proposal
 │   │       │   └── recommendations.py  # /recommendations/gold
 │   │       └── router.py               # API v1 endpoint aggregator
 │   ├── core/
-│   │   └── config.py                   # Pydantic Settings & environment config
+│   │   ├── config.py                   # Pydantic Settings & strict production fail-closed checks
+│   │   ├── csv_ingestion.py            # Bounded zero-credential CSV/manual market & PIT filing providers
+│   │   ├── ingestion_contracts.py      # DEC-J01 normalizers, corporate-action adjuster & PIT resolver
+│   │   ├── persistence.py              # Tenant-isolated UoW, SHA-256 digests & idempotency contracts
+│   │   └── security.py                 # OIDC/JWKS (RS256/ES256) verifier, AuthPrincipal & scopes
+│   ├── db/                             # SQLAlchemy 2.x ORM models, engine health & UoW repositories
 │   ├── financial/                      # Finance V1 ratios/ROIC/growth, Health Scoring, Equity Scoring
 │   ├── liquidation/                    # 23-step Smart Liquidation Engine & PolicyRegistry (DEC-A01..J01)
-│   ├── portfolio/                      # Multi-asset Valuation/Construction & 12-Layer Mutual Fund Engine
+│   ├── portfolio/                      # Valuation, Construction, 12-Layer MF & PROPOSAL_ONLY Rebalance
 │   ├── recommendations/                # Gold Quantitative Decision Engine v1.0 (Blocks 1-5)
 │   ├── risk/                           # Volatility, Sharpe/Sortino, Drawdown, VaR/CVaR, Regimes, Stress
-│   └── main.py                         # FastAPI application factory & X-Request-ID middleware
-├── docs/                               # Per-engine specifications, compliance matrices & policy logs
+│   └── main.py                         # FastAPI app, SecurityHeaders, TrustedHost, CORS, X-Request-ID
+├── docs/                               # Architecture specs, threat models, compliance & policy logs
 ├── finance/                            # Quantitative mathematical specifications (Word/PDF)
 ├── notebooks/                          # Gold LSTM ML prototyping notebook (training exploration)
-├── tests/                              # Automated unit, integration & API test suite (Pytest)
+├── tests/                              # Automated unit, integration, DB/migration & API suite (Pytest)
 ├── Dockerfile                          # Production container image with non-root user & HEALTHCHECK
 ├── pyproject.toml                      # Project metadata and pytest configuration
 ├── requirements.txt                    # Production runtime dependencies
@@ -42,14 +49,21 @@ WealthVault-AI/
 
 ## Implemented Engines & Endpoints
 
-* **System & Observability (`src/api/v1/endpoints/health.py`, `src/main.py`):** `GET /health`, `GET /ready`, `GET /api/v1/health`, `GET /api/v1/ready`, and sanitized `X-Request-ID` propagation middleware.
+* **System, Auth & Persistence (`src/api/v1/endpoints/health.py`, `src/core/`, `src/db/`, `src/main.py`):**
+  * `GET /health`, `GET /ready` (verifies database connectivity when `DATABASE_URL` is set, returning `200`/`503`), plus `/api/v1/*` aliases and sanitized `X-Request-ID` propagation.
+  * Standards-based OIDC/JWKS (`RS256`/`ES256`) JWT verifier with tenant/scope enforcement (`AUTH_ENFORCEMENT_MODE="required"` enforced when `ENVIRONMENT="production"`).
+  * Tenant-isolated SQLAlchemy 2.x + PostgreSQL/Alembic persistence (`input_snapshots`, `calculation_audit_runs`, `churn_state_history`, `portfolio_snapshots`).
+  * Bounded zero-credential CSV market-price, corporate-action, and point-in-time filing ingestion (`src/core/csv_ingestion.py`).
 * **Quantitative Risk & Regime (`src/risk/`):** Daily returns, 252-day annualized volatility, Sharpe/Sortino ratios, non-negative/signed drawdown & `MaxDD`, recovery days, historical VaR/CVaR, volatility clustering, `DiversificationScore`, 4-state `EquityMarketRegime`, and crash/shock stress testing.
 * **Finance Statement, Peer Benchmarking, Health & Equity Scoring (`src/financial/`):**
   * `POST /api/v1/financial/analyze`: Scope guard (`OUT_OF_SCOPE_V1`), INR Crore / FX normalization, balance-sheet reconciliation, profitability/ROIC, liquidity, leverage, cash-flow persistence warnings, CCC/efficiency, YoY & 3Y/5Y growth consistency, valuation multiples.
   * `POST /api/v1/financial/equity/score`: Multi-factor equity scoring (`FundamentalScore`, `QuarterlyScore`, `MomentumScore`/`MomentumScore*`, `RiskScore`, `ValueScore`, `USPScore`/`USPScore*`, `BaselineHealth`, IC/RankIC `OptimizedWeightedScore`, regime-aware `FinalScore^(r)`, churn control).
   * `POST /api/v1/financial/health-score`: Date-aligned Beta, reusable sector/industry peer benchmarking, 0–100 multi-dimension health scoring (with 60% coverage gate), risk-rule detection & cluster deduplication, quarterly-to-TTM aggregation, and point-in-time ML feature export.
 * **Smart Liquidation (`src/liquidation/`):** `POST /api/v1/liquidation/plan` and `GET /api/v1/liquidation/calibration-diagnostics`.
-* **Portfolio & 12-Layer Mutual Funds (`src/portfolio/`):** `POST /api/v1/portfolio/analyze` and `POST /api/v1/portfolio/mutual-funds/evaluate`.
+* **Portfolio, 12-Layer Mutual Funds & Rebalance Proposal (`src/portfolio/`):**
+  * `POST /api/v1/portfolio/analyze`
+  * `POST /api/v1/portfolio/mutual-funds/evaluate`
+  * `POST /api/v1/portfolio/rebalance-proposal` (`PROPOSAL_ONLY` deterministic reallocation deltas with explicit PRQ-05 omissions and canonical SHA-256 audit digests).
 * **Gold Decision Engine v1.0 (`src/recommendations/`):** `POST /api/v1/recommendations/gold`.
 
 ---
@@ -60,6 +74,7 @@ WealthVault-AI/
 
 * **Python 3.10+** (Tested on Python 3.10 and 3.11 via CI)
 * **Git**
+* **Docker / Docker Compose** (optional, for PostgreSQL 16 + Alembic migration stack)
 
 ### 1. Environment Setup & Dependency Installation
 
@@ -71,15 +86,14 @@ python -m venv .venv
 pip install -r requirements-dev.txt
 ```
 
-### 2. Running Locally or via Docker
+### 2. Running Locally or via Docker Compose
 
 ```bash
 uvicorn src.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
 ```bash
-docker build -t wealthvault-ai .
-docker run --rm -p 8000:8000 wealthvault-ai
+docker compose up --build
 ```
 
 ### 3. Running Automated Tests
@@ -90,10 +104,15 @@ pytest -v
 
 ---
 
-## Roadmap & External Dependencies
+## Roadmap & Owner Prerequisites
 
-* **Completed (Phase 1 & Quantitative Phase 2):** FastAPI foundation, Risk/Regime engine, Finance Statement V1 (Sections 00–16), Multi-Factor Equity Scoring & Regime Extensions, Smart Liquidation Phase 1–2, Portfolio Phase 1 & 12-Layer Mutual Fund Engine, Gold Decision Engine v1.0, cross-engine API integration tests, and container/readiness packaging.
-* **Upcoming / External Infrastructure Required (Phase 3+):**
-  * Database persistence layer (PostgreSQL / SQLAlchemy / Alembic) — pending target schema & database provisioning.
-  * Live market-data & broker/filing ingestion connectors — pending upstream provider credentials and feeds.
-  * Exported Gold LSTM ONNX model & scaler runtime artifacts (for `notebooks/Gold_Portfolio_Insight_Model_v1_1_Fixed.ipynb`).
+See [`docs/architecture/decision-and-prerequisite-register.md`](docs/architecture/decision-and-prerequisite-register.md) for the complete status and decision matrix:
+
+* **Completed Compute & Platform Foundations:** Risk/Regime, Finance Statement V1, Equity Scoring & Health Benchmarking, Smart Liquidation, Portfolio Construction + 12-Layer Mutual Funds + `PROPOSAL_ONLY` Rebalance, Gold Decision Engine v1.0, OIDC/JWKS auth verifier, Tenant-isolated PostgreSQL/SQLAlchemy/Alembic persistence, and Bounded CSV/PIT ingestion adapters.
+* **Gated on Owner Infrastructure / Artifacts / Sign-Off:**
+  * Production IdP & database provisioning (`PRQ-01`, `PRQ-02`)
+  * Live market-data & filing vendor feeds/credentials (`PRQ-03`)
+  * Exported Gold LSTM `.onnx` weights + fitted `MinMaxScaler` artifacts (`PRQ-04`)
+  * OMS execution rules: tax-lot FIFO/LIFO, minimum lot rounding & `T+1` settlement (`PRQ-05`)
+  * Secure Financial Document Vault KMS/storage/AV/OCR decisions (`PRQ-06` — design & STRIDE threat model in [`docs/architecture/document-vault-spec.md`](docs/architecture/document-vault-spec.md))
+  * Quant empirical calibration sign-off (`PRQ-07`)
