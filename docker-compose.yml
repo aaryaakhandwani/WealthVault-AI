@@ -34,6 +34,8 @@ services:
       OIDC_ISSUER: ${OIDC_ISSUER:-}
       OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
       OIDC_JWKS_URL: ${OIDC_JWKS_URL:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-["http://localhost:3000","http://localhost:8000","http://127.0.0.1:8000"]}
+      TRUSTED_HOSTS: ${TRUSTED_HOSTS:-[]}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-wealthvault}:${POSTGRES_PASSWORD:-wealthvault_dev}@db:5432/${POSTGRES_DB:-wealthvault}
     ports:
       - "8000:8000"

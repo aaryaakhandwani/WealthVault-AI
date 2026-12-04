@@ -44,5 +44,5 @@ def check_database_health(engine: Engine) -> tuple[bool, Optional[str]]:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
         return True, None
-    except SQLAlchemyError as exc:
+    except (SQLAlchemyError, OSError) as exc:
         return False, type(exc).__name__

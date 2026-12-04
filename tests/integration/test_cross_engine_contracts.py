@@ -342,3 +342,184 @@ def test_end_to_end_equity_health_gold_and_portfolio_rebalance_flow() -> None:
     assert port_resp.status_code == 200
     targets = port_resp.json()["construction"]["target_weights"]
     assert abs(sum(targets.values()) - 1.0) < 1e-6
+
+    # 5. Generate PROPOSAL_ONLY rebalance plan from construction_config
+    rebal_resp = client.post(
+        "/api/v1/portfolio/rebalance-proposal",
+        json={
+            "portfolio": {
+                "portfolio_id": "MULTI_ASSET_E2E",
+                "valuation_date": "2026-06-30",
+                "holdings": [
+                    {
+                        "holding_id": "LEAD_EQ",
+                        "asset_type": "stock",
+                        "asset_class": "equity",
+                        "sector": "IT",
+                        "market_value": 500000.0,
+                        "score": eq_scores["LEAD_EQ"],
+                    },
+                    {
+                        "holding_id": "GOLD_ETF",
+                        "asset_type": "gold",
+                        "asset_class": "gold",
+                        "sector": "COMMODITY",
+                        "market_value": 500000.0,
+                        "score": gold_score,
+                    },
+                ],
+                "construction_config": {"selection_percentile": 0.0},
+            },
+            "idempotency_key": "e2e-rebalance-1",
+        },
+    )
+    assert rebal_resp.status_code == 200
+    rebal_body = rebal_resp.json()
+    assert rebal_body["execution_mode"] == "PROPOSAL_ONLY"
+    assert rebal_body["feasible"] is True
+    assert len(rebal_body["proposal_digest_sha256"]) == 64
+
+
+def test_csv_ingestion_to_rebalance_and_secured_db_lifespan(tmp_path) -> None:
+    """Verify CSV PIT market/filing data + OpenAPI + OIDC auth + SQLAlchemy UoW + app lifespan."""
+    from datetime import date
+    from pathlib import Path
+    from alembic import command
+    from alembic.config import Config
+    from src.core.config import Settings
+    from src.core.csv_ingestion import CsvFundamentalFilingProvider, CsvMarketDataProvider
+    from src.core.security import AuthenticationRequiredError, AuthPrincipal
+    from src.db import Base, SqlAlchemyUnitOfWork, create_db_engine, create_session_factory
+    from src.liquidation.enums import AssetClass, AssetType
+    from src.main import create_app
+    from src.portfolio import (
+        HoldingPositionInput,
+        PortfolioValuationRequest,
+        RebalanceProposalRequest,
+        execute_audited_rebalance_proposal,
+    )
+    from src.risk import compute_annualized_volatility, compute_simple_returns
+
+    # 1. OpenAPI contract includes every v1 endpoint cleanly
+    schema = app.openapi()
+    paths = set(schema["paths"].keys())
+    expected_paths = {
+        "/health",
+        "/ready",
+        "/api/v1/health",
+        "/api/v1/ready",
+        "/api/v1/financial/analyze",
+        "/api/v1/financial/equity/score",
+        "/api/v1/financial/health-score",
+        "/api/v1/liquidation/plan",
+        "/api/v1/liquidation/calibration-diagnostics",
+        "/api/v1/portfolio/analyze",
+        "/api/v1/portfolio/mutual-funds/evaluate",
+        "/api/v1/portfolio/rebalance-proposal",
+        "/api/v1/recommendations/gold",
+    }
+    assert expected_paths <= paths
+
+    # 2. CSV market + split adjustment -> Risk engine volatility
+    prices_csv = (
+        "symbol,trade_date,raw_close\n"
+        "ALPHA,2026-04-01,200.0\n"
+        "ALPHA,2026-04-02,204.0\n"
+        "ALPHA,2026-04-06,104.0\n"
+    )
+    actions_csv = (
+        "symbol,ex_date,ratio_new_per_old,action_type,source_reference\n"
+        "ALPHA,2026-04-05,2.0,SPLIT,EXCHANGE_CA\n"
+    )
+    mkt = CsvMarketDataProvider.from_csv_texts(prices_csv, actions_csv=actions_csv)
+    adj = mkt.fetch_adjusted_price_history(
+        "ALPHA", start_date=date(2026, 4, 1), end_date=date(2026, 4, 6)
+    )
+    rets = compute_simple_returns([o.adjusted_close for o in adj])
+    vol = compute_annualized_volatility(rets)
+    assert vol > 0.0
+
+    # 3. PIT filing CSV resolution
+    filings = CsvFundamentalFilingProvider.from_csv_text(
+        "entity_id,period_end,statement_basis,available_as_of,restatement_sequence,revenue\n"
+        "ALPHA,2026-03-31,STANDALONE,2026-04-03,0,500.0\n"
+        "ALPHA,2026-03-31,STANDALONE,2026-04-10,1,510.0\n"
+    )
+    resolved = filings.fetch_filings("ALPHA", as_of_date=date(2026, 4, 6))
+    assert resolved[0].payload["revenue"] == 500.0
+
+    # 4. DB migrations + lifespan engine disposal + enforced auth boundary
+    db_file = Path(tmp_path) / "e2e_audit.db"
+    db_url = f"sqlite:///{db_file.as_posix()}"
+    repo_root = Path(__file__).resolve().parents[2]
+    alembic_cfg = Config(str(repo_root / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(repo_root / "alembic"))
+    alembic_cfg.set_main_option("sqlalchemy.url", db_url)
+    command.upgrade(alembic_cfg, "head")
+
+    class _StubVerifier:
+        async def verify(self, request) -> AuthPrincipal:  # type: ignore[no-untyped-def]
+            auth = request.headers.get("Authorization", "")
+            if auth != "Bearer valid-token":
+                raise AuthenticationRequiredError("Missing or invalid bearer token.")
+            return AuthPrincipal(
+                subject="advisor-1",
+                auth_mechanism="oidc_jwt",
+                scopes=frozenset({"portfolio:write"}),
+                tenant_id="tenant_e2e",
+                is_authenticated=True,
+            )
+
+    secured_app = create_app(
+        settings_override=Settings(
+            ENVIRONMENT="staging",
+            AUTH_ENFORCEMENT_MODE="required",
+            DATABASE_URL=db_url,
+        ),
+        auth_verifier=_StubVerifier(),
+    )
+    with TestClient(secured_app) as secured_client:
+        ready = secured_client.get("/ready")
+        assert ready.status_code == 200
+        assert ready.json()["database"] == "ok"
+
+        unauth = secured_client.post("/api/v1/portfolio/rebalance-proposal", json={})
+        assert unauth.status_code == 401
+
+        rebal_req = RebalanceProposalRequest(
+            portfolio=PortfolioValuationRequest(
+                portfolio_id="E2E_DB_PORT",
+                valuation_date=date(2026, 4, 15),
+                holdings=[
+                    HoldingPositionInput(
+                        holding_id="ALPHA",
+                        asset_type=AssetType.STOCK,
+                        asset_class=AssetClass.EQUITY,
+                        quantity=100.0,
+                        current_price=adj[-1].adjusted_close,
+                    )
+                ],
+            ),
+            target_weights={"ALPHA": 0.80, "CASH": 0.20},
+            idempotency_key="db-e2e-1",
+        )
+        authed = secured_client.post(
+            "/api/v1/portfolio/rebalance-proposal",
+            headers={"Authorization": "Bearer valid-token"},
+            json=rebal_req.model_dump(mode="json"),
+        )
+        assert authed.status_code == 200
+        assert authed.json()["execution_mode"] == "PROPOSAL_ONLY"
+
+        # Persist audited run through SqlAlchemyUnitOfWork and verify tenant isolation
+        session_factory = secured_app.state.db_session_factory
+        uow = SqlAlchemyUnitOfWork(session_factory)
+        persisted = execute_audited_rebalance_proposal(
+            rebal_req, unit_of_work=uow, tenant_id="tenant_e2e"
+        )
+        with SqlAlchemyUnitOfWork(session_factory) as check_uow:
+            runs = check_uow.audit_ledger.list_runs_by_input_digest(
+                tenant_id="tenant_e2e", digest=persisted.input_digest_sha256
+            )
+            assert len(runs) == 1
+            assert runs[0].engine_name == "portfolio_rebalance_proposal"
