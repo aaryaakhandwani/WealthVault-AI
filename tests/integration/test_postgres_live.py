@@ -1,0 +1,203 @@
+"""Live PostgreSQL 16 migration, CHECK constraint, JSONB savepoint, and API persistence tests.
+
+Executed automatically in GitHub Actions `postgres-integration` against `postgres:16-alpine`,
+and locally whenever `WEALTHVAULT_TEST_POSTGRES_URL` is exported.
+"""
+
+from __future__ import annotations
+
+import os
+from datetime import date
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+from sqlalchemy import inspect, text
+from sqlalchemy.exc import IntegrityError
+
+from src.core.config import Settings
+from src.core.persistence import (
+    InputSnapshotRecord,
+    PersistenceValidationError,
+    PortfolioSnapshotRecord,
+)
+from src.core.security import AuthPrincipal
+from src.db import SqlAlchemyUnitOfWork, create_db_engine, create_session_factory
+from src.liquidation.enums import AssetClass, AssetType
+from src.main import create_app
+from src.portfolio import HoldingPositionInput, PortfolioValuationRequest, RebalanceProposalRequest
+
+_PG_URL = os.environ.get("WEALTHVAULT_TEST_POSTGRES_URL", "").strip()
+pytestmark = pytest.mark.skipif(
+    not _PG_URL,
+    reason="WEALTHVAULT_TEST_POSTGRES_URL is not set; skipping live PostgreSQL 16 suite.",
+)
+
+
+def _alembic_cfg(db_url: str) -> Config:
+    repo_root = Path(__file__).resolve().parents[2]
+    cfg = Config(str(repo_root / "alembic.ini"))
+    cfg.set_main_option("script_location", str(repo_root / "alembic"))
+    cfg.set_main_option("sqlalchemy.url", db_url)
+    return cfg
+
+
+def test_postgres16_migrations_constraints_savepoints_and_api_audit() -> None:
+    """Verify full Alembic upgrade/downgrade, Postgres CHECK constraints, JSONB, and API audit flows."""
+    cfg = _alembic_cfg(_PG_URL)
+
+    # Clean baseline -> upgrade head (0002) -> downgrade 0001 -> downgrade base -> upgrade head
+    command.downgrade(cfg, "base")
+    command.upgrade(cfg, "head")
+
+    engine = create_db_engine(_PG_URL)
+    inspector = inspect(engine)
+    assert {
+        "input_snapshots",
+        "calculation_audit_runs",
+        "churn_state_history",
+        "portfolio_snapshots",
+    }.issubset(set(inspector.get_table_names()))
+
+    # Verify PostgreSQL 16 enforces 0002 CHECK constraints natively
+    with pytest.raises(IntegrityError):
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO input_snapshots "
+                    "(snapshot_id, tenant_id, entity_id, source_domain, period_end, available_as_of, "
+                    "statement_basis, restatement_sequence, payload_digest_sha256, normalized_payload_json, created_at_utc) "
+                    "VALUES ('pg-bad-1', 't1', 'E1', 'financial', '2026-06-30', '2026-05-01', 'CONSOLIDATED', 0, 'x', '{}'::jsonb, NOW())"
+                )
+            )
+    with pytest.raises(IntegrityError):
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO portfolio_snapshots "
+                    "(portfolio_snapshot_id, tenant_id, portfolio_id, snapshot_date, total_value_inr, target_weights_json) "
+                    "VALUES ('pg-bad-p1', 't1', 'P1', '2026-06-30', -1.0, '{}'::jsonb)"
+                )
+            )
+
+    command.downgrade(cfg, "0001_initial_tenant_persistence")
+    command.downgrade(cfg, "base")
+    assert inspect(engine).get_table_names() == ["alembic_version"]
+    command.upgrade(cfg, "head")
+
+    session_factory = create_session_factory(engine)
+    # Savepoint duplicate snapshot recovery in real PostgreSQL
+    with SqlAlchemyUnitOfWork(session_factory) as uow:
+        snap = InputSnapshotRecord(
+            tenant_id="pg-tenant-a",
+            entity_id="TCS",
+            source_domain="financial_statement",
+            period_end=date(2026, 3, 31),
+            available_as_of=date(2026, 5, 1),
+            statement_basis="CONSOLIDATED",
+            restatement_sequence=0,
+            payload_digest_sha256="a" * 64,
+            normalized_payload_json={"revenue": 1000.0},
+        )
+        uow.input_snapshots.save_snapshot(snap)
+        with pytest.raises(PersistenceValidationError):
+            uow.input_snapshots.save_snapshot(snap)
+
+        uow.portfolio_snapshots.save_portfolio_snapshot(
+            PortfolioSnapshotRecord(
+                tenant_id="pg-tenant-a",
+                portfolio_id="PG_PORT",
+                snapshot_date=date(2026, 5, 1),
+                total_value_inr=100_000.0,
+                target_weights_json={"EQ": 1.0},
+            )
+        )
+        uow.commit()
+
+    engine.dispose()
+
+    # Boot FastAPI in strict production config against PostgreSQL 16 + HTTPS JWKS URL
+    class _PgVerifier:
+        async def verify(self, request) -> AuthPrincipal:  # type: ignore[no-untyped-def]
+            t = request.headers.get("X-Test-Tenant", "pg-tenant-a")
+            return AuthPrincipal(
+                subject="pg-user",
+                auth_mechanism="oidc_jwt",
+                scopes=frozenset({"portfolio:write", "audit:read"}),
+                tenant_id=t,
+                is_authenticated=True,
+            )
+
+    prod_app = create_app(
+        settings_override=Settings(
+            ENVIRONMENT="production",
+            DEBUG=False,
+            AUTH_ENFORCEMENT_MODE="required",
+            OIDC_JWKS_URL="https://idp.example.com/.well-known/jwks.json",
+            TRUSTED_HOSTS=["testserver", "127.0.0.1"],
+            ALLOWED_ORIGINS=["https://app.wealthvault.example"],
+            DATABASE_URL=_PG_URL,
+        ),
+        auth_verifier=_PgVerifier(),
+    )
+
+    req_payload = RebalanceProposalRequest(
+        portfolio=PortfolioValuationRequest(
+            portfolio_id="PG_PORT",
+            valuation_date=date(2026, 5, 1),
+            holdings=[
+                HoldingPositionInput(
+                    holding_id="EQ",
+                    asset_type=AssetType.STOCK,
+                    asset_class=AssetClass.EQUITY,
+                    market_value=100_000.0,
+                )
+            ],
+        ),
+        target_weights={"EQ": 0.75, "CASH": 0.25},
+    ).model_dump(mode="json")
+
+    with TestClient(prod_app) as client:
+        ready = client.get("/ready")
+        assert ready.status_code == 200
+        assert ready.json()["database"] == "ok"
+
+        res = client.post(
+            "/api/v1/portfolio/rebalance-proposal",
+            headers={"X-Test-Tenant": "pg-tenant-a", "Idempotency-Key": "pg-k1"},
+            json=req_payload,
+        )
+        assert res.status_code == 200
+        audit_id = res.headers["X-Audit-ID"]
+
+        # Same Idempotency-Key with altered weights returns 409 Conflict in PostgreSQL
+        conflict_payload = {
+            **req_payload,
+            "target_weights": {"EQ": 0.50, "CASH": 0.50},
+        }
+        assert (
+            client.post(
+                "/api/v1/portfolio/rebalance-proposal",
+                headers={"X-Test-Tenant": "pg-tenant-a", "Idempotency-Key": "pg-k1"},
+                json=conflict_payload,
+            ).status_code
+            == 409
+        )
+
+        # Same tenant retrieves persisted audit run; different tenant gets 404
+        assert (
+            client.get(
+                f"/api/v1/audit/runs/{audit_id}",
+                headers={"X-Test-Tenant": "pg-tenant-a"},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.get(
+                f"/api/v1/audit/runs/{audit_id}",
+                headers={"X-Test-Tenant": "pg-tenant-b"},
+            ).status_code
+            == 404
+        )
