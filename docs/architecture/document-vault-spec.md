@@ -97,19 +97,79 @@ The Secure Financial Document Vault will store and verify customer-uploaded fina
 
 ---
 
-## 7. OCR & Downstream Quantitative Provenance Contract
+## 7. Data Classification & Handling Matrix
 
-When an optional OCR/extraction stage is approved:
-1. Extracted numbers remain tagged `extraction_method = "OCR" | "MANUAL_CSV"`, `document_id`, `document_sha256`, and per-field confidence score.
-2. Blank/unreadable fields remain `None` (never coerced to `0.0`), preserving WealthVault-AI's missing-input and confidence gating across `src/financial/`, `src/portfolio/`, and `src/liquidation/`.
-3. Point-in-time dates (`statement_date` / `available_as_of`) must be preserved explicitly to feed `InputSnapshotRepository.resolve_point_in_time(...)`.
+| Classification Tier | Examples | Storage & Encryption Requirement | Access / Retention / Telemetry Rules |
+|---|---|---|---|
+| **Tier 1 — Public / Reference** | Public corporate annual report filings (`AR`), AMFI scheme factsheets, exchange bhavcopy CSVs | Standard SSE-KMS at rest; integrity tracked via `payload_digest_sha256` | Readable by authorized tenants per workspace; never logged with user PII |
+| **Tier 2 — Confidential Tenant Financial** | Broker CSV tradebooks, portfolio valuation snapshots, CAS holding summaries, advisory proposals | Envelope `AES-256-GCM` with tenant-bound AAD (`tenant_id`, `document_id`) | Strictly isolated to `tenant_id`; `Cache-Control: no-store`; zero pre-signed URLs in logs |
+| **Tier 3 — Restricted KYC / Tax / PII** | Income tax returns/AIS, PAN/Aadhaar redacted scans, bank statements with account numbers | Dedicated tenant-scoped CMK (Enterprise Option) or strict KMS key-policy Condition on `kms:EncryptionContext:tenant_id` | Short-lived download TTL (`<= 60s`), masked PII in OCR JSON summaries, prioritized for cryptographic erasure upon retention expiry or DPDP deletion request |
 
 ---
 
-## 8. Owner Decision Checklist Required Before Coding (`PRQ-06`)
+## 8. Key Lifecycle Management (KEK / DEK)
+
+1. **Provisioning & Key Hierarchy:** Root HSM Master Key (cloud KMS managed) -> Customer Managed Key encryption key (**KEK**) -> Unique 256-bit Data Encryption Key (**DEK**) generated per clean object via KMS `GenerateDataKey`. Plaintext DEKs reside exclusively in transient worker RAM during encryption/decryption and are zeroized immediately after use.
+2. **Normal Rotation:** Annual automatic KEK rotation (preserving historical KMS key material so prior wrapped DEKs decrypt cleanly during reads) plus optional lazy background re-wrap (`ReEncrypt` without re-uploading plaintext bytes) whenever Tier 3 objects are accessed.
+3. **Compromise / Emergency Revocation:**
+   * If a worker role or credential is suspected compromised: immediately revoke IAM session tokens, trigger out-of-band CMK key rotation / KMS `ScheduleKeyDeletion` staging (only after re-wrapping uncompromised ciphertext under fresh CMK version), and invalidate all outstanding upload/download intents in PostgreSQL (`status = SUSPENDED_KEY_ROTATION`).
+   * If a single tenant experiences an incident: disable that tenant's CMK / KMS EncryptionContext grant immediately to isolate blast radius without impacting other tenants.
+4. **IAM Split:** API control-plane instances hold permission only to mint short-lived pre-signed URLs and issue `kms:GenerateDataKeyWithoutPlaintext` / metadata writes; **only** the isolated sanitization/vault worker interacts with `Encrypt`/`Decrypt` streams.
+
+---
+
+## 9. Retention, Legal Hold & Verifiable Deletion
+
+* **Policy Table (`tenant_retention_policies`):** Configurable minimum retention window and auto-purge TTL per `(tenant_id, data_classification, document_type)` aligned with Indian Income-Tax / SEBI advisory record-keeping requirements (`PRQ-06`).
+* **Legal Hold Guard:** Any document flagged `legal_hold = true` cannot be soft-deleted, purged, or crypto-shredded until explicitly released by an authorized compliance admin (`vault:admin` + immutable audit event).
+* **Two-Phase Verifiable Erasure (Non-Legal-Hold):**
+  1. **Logical Tombstone (`SOFT_DELETED`):** Immediate revocation of download access for configurable grace window (e.g., `7–30` days).
+  2. **Cryptographic Erasure (`CRYPTO_SHREDDED`):** Permanently overwrite/delete the wrapped DEK column (`wrapped_dek = NULL`, `dek_destroyed_at_utc = NOW()`) in PostgreSQL and issue asynchronous object version `DeleteObject` across primary bucket + replicas, logging a signed erasure certificate in `vault_access_audit`.
+
+---
+
+## 10. Encrypted Backups & Restore Isolation
+
+* **Database Backups:** Automated encrypted PostgreSQL PITR / snapshots using KMS CMK distinct from application runtime credentials; backup restore jobs require break-glass MFA approval.
+* **Object Replication:** Cross-region replication (if enabled) replicates only **Clean Vault** ciphertext objects (never `Quarantine`) encrypted under target-region KMS KEK.
+* **Restore Resurrection Prevention:** Because wrapped DEKs live in PostgreSQL (`vault_documents`) or KMS grants while erasure sets `dek_destroyed_at_utc` + immutable deletion ledger rows, a point-in-time DB restore must replay `vault_erasure_tombstones` inside a staging VPC before re-attaching traffic so crypto-shredded user documents are **never resurrected** from backup snapshots.
+
+---
+
+## 11. Incident Response Playbook (Vault Boundary)
+
+| Phase | Triggered Action | Verification |
+|---|---|---|
+| **1. Detect & Triage** | Alert on KMS `AccessDenied` spike, cross-tenant `document_id` 404 probe bursts, AV detection in `Quarantine`, or anomalous bulk download rate | Correlate via `X-Request-ID`, `tenant_id`, and `vault_access_audit` |
+| **2. Contain** | Freeze offending `subject`/`tenant_id` tokens; disable tenant KMS grant or pre-signed URL minter flag; isolate worker autoscaling group | Confirm HTTP `403`/`503` on affected tenant download intents |
+| **3. Eradicate & Re-key** | Purge malicious quarantine objects; rotate affected KEK/credentials; re-wrap unaffected Tier 2/3 DEKs if key exposure is confirmed | Audit all object digests (`ciphertext_sha256`) match metadata ledger |
+| **4. Notify & Recover** | Deliver compliance breach assessment per DPDP Act / GDPR timelines using `vault_access_audit` scope window without exposing document contents | Re-enable service post threat-hunt sign-off |
+
+---
+
+## 12. OCR & Downstream Quantitative Provenance Contract
+
+When an optional OCR/extraction stage is approved:
+1. **Strict Sandbox Isolation:** OCR/PDF text extraction executes exclusively in an ephemeral, non-root, no-network worker (`no internet egress`, read-only root filesystem, tight CPU/RAM `cgroups` timeout) consuming only sanitized/AV-cleared objects.
+2. **Provenance Tagging:** Extracted numbers remain tagged `extraction_method = "OCR" | "MANUAL_CSV"`, `document_id`, `document_sha256`, and per-field confidence score.
+3. **No Silent Fabrication:** Blank/unreadable fields remain `None` (never coerced to `0.0`), preserving WealthVault-AI's missing-input and confidence gating across `src/financial/`, `src/portfolio/`, and `src/liquidation/`.
+4. **Point-in-Time Alignment:** Document dates (`statement_date` / `available_as_of`) must be preserved explicitly to feed `InputSnapshotRepository.resolve_point_in_time(...)`.
+
+---
+
+## 13. Privacy & Regulatory Considerations
+
+* **India Digital Personal Data Protection (DPDP) Act, 2023 & GDPR Alignment:** Explicit purpose limitation per document upload category (`tax_evidence`, `holdings_statement`, `kyc_redacted`), tenant consent timestamps stored alongside metadata, and verifiable right-to-erasure via Two-Phase Crypto-Shredding.
+* **SEBI / Statutory Audit Retention vs Deletion:** Compliance hold flags (`legal_hold`) resolve conflicts between regulatory record retention and user deletion requests deterministically with audit explanations.
+* **PII Minimization:** Mask raw identifiers (`PAN`, `Aadhaar`, bank account digits) from OCR structured outputs and exclude all filenames, tokens, and PII fields from application logs, APM traces, and Prometheus metrics.
+
+---
+
+## 14. Owner Decision Checklist Required Before Coding (`PRQ-06`)
 
 1. **Object Store Selection:** Managed S3 / GCS / Azure Blob vs self-hosted MinIO (plus bucket versioning and lifecycle TTL rules for quarantine/shredded objects).
 2. **KMS Provider & Key Granularity:** Shared CMK with tenant AAD vs dedicated CMK per enterprise tenant.
 3. **Malware / Sanitization Pipeline:** ClamAV container + PDF flattening library vs managed cloud threat-scanning service.
 4. **Retention & Regulatory Policy:** Jurisdiction retention windows (e.g., SEBI / income-tax record retention vs DPDP erasure SLA).
 5. **Document Types & OCR Scope:** In-scope templates (NSDL/CDSL CAS, broker tradebooks, bank statements, AIS) and human-in-the-loop review threshold.
+6. **Threat-Model Sign-Off:** Formal security sign-off on STRIDE mitigations (Sections 6–13) before creating any vault upload/storage endpoint or Alembic migration.
