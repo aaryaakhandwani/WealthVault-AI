@@ -417,6 +417,9 @@ def test_csv_ingestion_to_rebalance_and_secured_db_lifespan(tmp_path) -> None:
         "/api/v1/portfolio/mutual-funds/evaluate",
         "/api/v1/portfolio/rebalance-proposal",
         "/api/v1/recommendations/gold",
+        "/api/v1/risk/metrics",
+        "/api/v1/risk/regime",
+        "/api/v1/risk/stress",
         "/api/v1/audit/runs/{audit_id}",
         "/api/v1/audit/runs",
     }
