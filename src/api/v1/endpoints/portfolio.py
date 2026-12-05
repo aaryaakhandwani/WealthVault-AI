@@ -1,9 +1,18 @@
-"""FastAPI routes for Portfolio Engine & 12-Layer Mutual Fund Engine."""
+"""FastAPI routes for Portfolio Engine, 12-Layer Mutual Fund Engine, and Portfolio Snapshots."""
 
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from __future__ import annotations
 
-from src.core.audit_runtime import execute_audited_endpoint
-from src.core.persistence import AuditRunStatus
+from datetime import date
+from typing import Optional
+
+import anyio
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from pydantic import ConfigDict, Field, model_validator
+
+from src.core.audit_runtime import execute_audited_endpoint, resolve_runtime_tenant_id
+from src.core.persistence import AuditRunStatus, PortfolioSnapshotRecord
+from src.core.security import AuthPrincipal, require_tenant_principal
+from src.db import SqlAlchemyUnitOfWork
 from src.financial.enums import ValidityStatus
 from src.portfolio.exceptions import PortfolioError
 from src.portfolio.mf_schemas import MutualFundEvaluationRequest, MutualFundEvaluationResponse
@@ -13,7 +22,13 @@ from src.portfolio.rebalance import (
     RebalanceProposalResponse,
     generate_rebalance_proposal,
 )
-from src.portfolio.schemas import PortfolioAnalysisResponse, PortfolioValuationRequest
+from src.portfolio.schemas import (
+    FiniteFloat,
+    OptionalFiniteFloat,
+    PortfolioAnalysisResponse,
+    PortfolioValuationRequest,
+    _StrictModel,
+)
 from src.portfolio.valuation import evaluate_portfolio
 
 router = APIRouter(prefix="/portfolio", tags=["Portfolio"])
@@ -139,3 +154,124 @@ def generate_rebalance_proposal_endpoint(
             status_code=422,
             detail=str(exc),
         ) from exc
+
+
+class PersistedPortfolioSnapshotCreate(_StrictModel):
+    """Payload to record a chronological tenant-isolated portfolio valuation snapshot."""
+
+    portfolio_id: str = Field(..., min_length=1, max_length=64)
+    snapshot_date: date
+    total_value_inr: FiniteFloat = Field(..., ge=0.0)
+    net_external_flow_inr: OptionalFiniteFloat = None
+    target_weights_json: dict[str, FiniteFloat] = Field(default_factory=dict, max_length=2000)
+    turnover: OptionalFiniteFloat = Field(default=None, ge=0.0, le=1.0)
+    audit_id: Optional[str] = Field(default=None, max_length=36)
+
+    @model_validator(mode="after")
+    def clean_id(self) -> "PersistedPortfolioSnapshotCreate":
+        cleaned = self.portfolio_id.strip()
+        if not cleaned:
+            raise ValueError("portfolio_id must be non-empty.")
+        self.portfolio_id = cleaned
+        return self
+
+
+class PersistedPortfolioSnapshotResponse(_StrictModel):
+    """Tenant-isolated stored portfolio snapshot response."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    portfolio_snapshot_id: str
+    tenant_id: str
+    portfolio_id: str
+    snapshot_date: date
+    total_value_inr: float
+    net_external_flow_inr: Optional[float] = None
+    target_weights_json: dict[str, float]
+    turnover: Optional[float] = None
+    audit_id: Optional[str] = None
+
+
+@router.post(
+    "/snapshots",
+    response_model=PersistedPortfolioSnapshotResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Persist a chronological tenant-isolated portfolio snapshot",
+)
+async def create_portfolio_snapshot(
+    payload: PersistedPortfolioSnapshotCreate,
+    request: Request,
+    _principal: AuthPrincipal = Depends(require_tenant_principal),
+) -> PersistedPortfolioSnapshotResponse:
+    """Save a valuation/target snapshot strictly scoped to caller's tenant."""
+    session_factory = getattr(request.app.state, "db_session_factory", None)
+    if session_factory is None:
+        raise HTTPException(status_code=503, detail="Database is not configured.")
+    tenant_id = resolve_runtime_tenant_id(request)
+    rec = PortfolioSnapshotRecord(
+        tenant_id=tenant_id,
+        portfolio_id=payload.portfolio_id,
+        snapshot_date=payload.snapshot_date,
+        total_value_inr=float(payload.total_value_inr),
+        net_external_flow_inr=payload.net_external_flow_inr,
+        target_weights_json=dict(payload.target_weights_json),
+        turnover=payload.turnover,
+        audit_id=payload.audit_id,
+    )
+
+    def _save() -> None:
+        with SqlAlchemyUnitOfWork(session_factory) as uow:
+            uow.portfolio_snapshots.save_portfolio_snapshot(rec)
+            uow.commit()
+
+    await anyio.to_thread.run_sync(_save)
+    return PersistedPortfolioSnapshotResponse(
+        portfolio_snapshot_id=rec.portfolio_snapshot_id,
+        tenant_id=rec.tenant_id,
+        portfolio_id=rec.portfolio_id,
+        snapshot_date=rec.snapshot_date,
+        total_value_inr=rec.total_value_inr,
+        net_external_flow_inr=rec.net_external_flow_inr,
+        target_weights_json=rec.target_weights_json,
+        turnover=rec.turnover,
+        audit_id=rec.audit_id,
+    )
+
+
+@router.get(
+    "/{portfolio_id}/snapshots",
+    response_model=list[PersistedPortfolioSnapshotResponse],
+    summary="List chronological portfolio snapshots strictly within caller tenant",
+)
+async def list_portfolio_snapshots(
+    portfolio_id: str,
+    request: Request,
+    _principal: AuthPrincipal = Depends(require_tenant_principal),
+) -> list[PersistedPortfolioSnapshotResponse]:
+    """List chronological portfolio snapshots strictly for `(tenant_id, portfolio_id)`."""
+    session_factory = getattr(request.app.state, "db_session_factory", None)
+    if session_factory is None:
+        raise HTTPException(status_code=503, detail="Database is not configured.")
+    tenant_id = resolve_runtime_tenant_id(request)
+
+    def _list():  # type: ignore[no-untyped-def]
+        with SqlAlchemyUnitOfWork(session_factory) as uow:
+            return uow.portfolio_snapshots.list_portfolio_snapshots(
+                tenant_id=tenant_id, portfolio_id=portfolio_id.strip()
+            )
+
+    rows = await anyio.to_thread.run_sync(_list)
+    return [
+        PersistedPortfolioSnapshotResponse(
+            portfolio_snapshot_id=r.portfolio_snapshot_id,
+            tenant_id=r.tenant_id,
+            portfolio_id=r.portfolio_id,
+            snapshot_date=r.snapshot_date,
+            total_value_inr=r.total_value_inr,
+            net_external_flow_inr=r.net_external_flow_inr,
+            target_weights_json=r.target_weights_json,
+            turnover=r.turnover,
+            audit_id=r.audit_id,
+        )
+        for r in rows
+    ]

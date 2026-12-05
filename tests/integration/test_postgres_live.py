@@ -201,3 +201,55 @@ def test_postgres16_migrations_constraints_savepoints_and_api_audit() -> None:
             ).status_code
             == 404
         )
+
+        # Verify /portfolio/snapshots, /audit/input-snapshots, and /audit/churn-states against live Postgres 16
+        ps = client.post(
+            "/api/v1/portfolio/snapshots",
+            headers={"X-Test-Tenant": "pg-tenant-a"},
+            json={
+                "portfolio_id": "PG_PORT",
+                "snapshot_date": "2026-05-02",
+                "total_value_inr": 102_500.0,
+                "target_weights_json": {"EQ": 0.75, "CASH": 0.25},
+                "audit_id": audit_id,
+            },
+        )
+        assert ps.status_code == 201
+        assert (
+            len(
+                client.get(
+                    "/api/v1/portfolio/PG_PORT/snapshots",
+                    headers={"X-Test-Tenant": "pg-tenant-a"},
+                ).json()
+            )
+            == 2
+        )
+        assert (
+            client.get(
+                "/api/v1/portfolio/PG_PORT/snapshots",
+                headers={"X-Test-Tenant": "pg-tenant-b"},
+            ).json()
+            == []
+        )
+
+        cs = client.post(
+            "/api/v1/audit/churn-states",
+            headers={"X-Test-Tenant": "pg-tenant-a"},
+            json={
+                "entity_id": "TCS",
+                "engine_name": "equity_scoring",
+                "decision_score": 0.88,
+                "recommendation": "BUY",
+                "evaluated_on": "2026-05-02",
+                "audit_id": audit_id,
+            },
+        )
+        assert cs.status_code == 201
+        assert (
+            client.get(
+                "/api/v1/audit/churn-states/latest",
+                headers={"X-Test-Tenant": "pg-tenant-a"},
+                params={"entity_id": "TCS", "engine_name": "equity_scoring"},
+            ).json()["decision_score"]
+            == 0.88
+        )

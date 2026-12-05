@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import math
 from datetime import date, datetime
 from typing import Any, Optional
 
 import anyio
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.core.audit_runtime import resolve_runtime_tenant_id
+from src.core.persistence import (
+    ChurnStateSnapshot,
+    InputSnapshotRecord,
+    PersistenceValidationError,
+    compute_canonical_payload_digest,
+)
 from src.core.security import AuthPrincipal, require_tenant_principal
 from src.db import SqlAlchemyUnitOfWork
 
@@ -117,3 +124,288 @@ async def list_audit_runs(
         )
         for r in rows
     ]
+
+
+class InputSnapshotCreateRequest(BaseModel):
+    """Immutable versioned point-in-time input snapshot payload."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    entity_id: str = Field(..., min_length=1, max_length=64)
+    source_domain: str = Field(..., min_length=1, max_length=64)
+    period_end: date
+    available_as_of: date
+    statement_basis: str = Field(..., min_length=1, max_length=32)
+    restatement_sequence: int = Field(default=0, ge=0)
+    normalized_payload_json: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_pit_and_payload(self) -> "InputSnapshotCreateRequest":
+        for attr in ("entity_id", "source_domain", "statement_basis"):
+            val = getattr(self, attr).strip()
+            if not val:
+                raise ValueError(f"{attr} must be non-empty.")
+            setattr(self, attr, val)
+        if self.available_as_of < self.period_end:
+            raise ValueError("available_as_of cannot predate period_end.")
+        if len(self.normalized_payload_json) > 2000:
+            raise ValueError("normalized_payload_json cannot exceed 2000 keys.")
+        return self
+
+
+class InputSnapshotResponse(BaseModel):
+    """Tenant-isolated point-in-time input snapshot response."""
+
+    model_config = ConfigDict(frozen=True)
+
+    snapshot_id: str
+    tenant_id: str
+    entity_id: str
+    source_domain: str
+    period_end: date
+    available_as_of: date
+    statement_basis: str
+    restatement_sequence: int
+    payload_digest_sha256: str
+    normalized_payload_json: dict[str, Any]
+    created_at_utc: datetime
+
+
+@router.post(
+    "/input-snapshots",
+    response_model=InputSnapshotResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Persist an immutable tenant-scoped point-in-time input snapshot",
+)
+async def create_input_snapshot(
+    payload: InputSnapshotCreateRequest,
+    request: Request,
+    _principal: AuthPrincipal = Depends(require_tenant_principal),
+) -> InputSnapshotResponse:
+    """Persist a versioned PIT input snapshot scoped to the caller's tenant."""
+    session_factory = getattr(request.app.state, "db_session_factory", None)
+    if session_factory is None:
+        raise HTTPException(status_code=503, detail="Audit ledger database is not configured.")
+    tenant_id = resolve_runtime_tenant_id(request)
+    digest = compute_canonical_payload_digest(payload.normalized_payload_json)
+    record = InputSnapshotRecord(
+        tenant_id=tenant_id,
+        entity_id=payload.entity_id,
+        source_domain=payload.source_domain,
+        period_end=payload.period_end,
+        available_as_of=payload.available_as_of,
+        statement_basis=payload.statement_basis,
+        restatement_sequence=payload.restatement_sequence,
+        payload_digest_sha256=digest,
+        normalized_payload_json=dict(payload.normalized_payload_json),
+    )
+
+    def _save() -> None:
+        with SqlAlchemyUnitOfWork(session_factory) as uow:
+            uow.input_snapshots.save_snapshot(record)
+            uow.commit()
+
+    try:
+        await anyio.to_thread.run_sync(_save)
+    except PersistenceValidationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    return InputSnapshotResponse(
+        snapshot_id=record.snapshot_id,
+        tenant_id=record.tenant_id,
+        entity_id=record.entity_id,
+        source_domain=record.source_domain,
+        period_end=record.period_end,
+        available_as_of=record.available_as_of,
+        statement_basis=record.statement_basis,
+        restatement_sequence=record.restatement_sequence,
+        payload_digest_sha256=record.payload_digest_sha256,
+        normalized_payload_json=record.normalized_payload_json,
+        created_at_utc=record.created_at_utc,
+    )
+
+
+@router.get(
+    "/input-snapshots/resolve",
+    response_model=InputSnapshotResponse,
+    summary="Resolve latest non-leaking restatement strictly within caller tenant",
+)
+async def resolve_input_snapshot(
+    request: Request,
+    entity_id: str = Query(..., min_length=1, max_length=64),
+    source_domain: str = Query(..., min_length=1, max_length=64),
+    period_end: date = Query(...),
+    statement_basis: str = Query(..., min_length=1, max_length=32),
+    as_of_date: date = Query(...),
+    _principal: AuthPrincipal = Depends(require_tenant_principal),
+) -> InputSnapshotResponse:
+    """Resolve latest restatement with `available_as_of <= as_of_date` inside caller tenant."""
+    session_factory = getattr(request.app.state, "db_session_factory", None)
+    if session_factory is None:
+        raise HTTPException(status_code=503, detail="Audit ledger database is not configured.")
+    tenant_id = resolve_runtime_tenant_id(request)
+
+    def _resolve():  # type: ignore[no-untyped-def]
+        with SqlAlchemyUnitOfWork(session_factory) as uow:
+            return uow.input_snapshots.resolve_point_in_time(
+                tenant_id=tenant_id,
+                entity_id=entity_id.strip(),
+                source_domain=source_domain.strip(),
+                period_end=period_end,
+                statement_basis=statement_basis.strip(),
+                as_of_date=as_of_date,
+            )
+
+    rec = await anyio.to_thread.run_sync(_resolve)
+    if rec is None:
+        raise HTTPException(
+            status_code=404,
+            detail="No point-in-time input snapshot found on or before as_of_date.",
+        )
+    return InputSnapshotResponse(
+        snapshot_id=rec.snapshot_id,
+        tenant_id=rec.tenant_id,
+        entity_id=rec.entity_id,
+        source_domain=rec.source_domain,
+        period_end=rec.period_end,
+        available_as_of=rec.available_as_of,
+        statement_basis=rec.statement_basis,
+        restatement_sequence=rec.restatement_sequence,
+        payload_digest_sha256=rec.payload_digest_sha256,
+        normalized_payload_json=rec.normalized_payload_json,
+        created_at_utc=rec.created_at_utc,
+    )
+
+
+class ChurnStateCreateRequest(BaseModel):
+    """Point-in-time churn state persistence request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    entity_id: str = Field(..., min_length=1, max_length=64)
+    engine_name: str = Field(..., min_length=1, max_length=64)
+    decision_score: float
+    recommendation: str = Field(..., min_length=1, max_length=32)
+    evaluated_on: date
+    last_sell_on: Optional[date] = None
+    subject_id: Optional[str] = Field(default=None, max_length=128)
+    audit_id: Optional[str] = Field(default=None, max_length=36)
+
+    @model_validator(mode="after")
+    def validate_churn_fields(self) -> "ChurnStateCreateRequest":
+        if isinstance(self.decision_score, bool) or not math.isfinite(self.decision_score):
+            raise ValueError("decision_score must be finite.")
+        if self.last_sell_on is not None and self.last_sell_on > self.evaluated_on:
+            raise ValueError("last_sell_on cannot be after evaluated_on.")
+        for attr in ("entity_id", "engine_name", "recommendation"):
+            cleaned = getattr(self, attr).strip()
+            if not cleaned:
+                raise ValueError(f"{attr} must be non-empty.")
+            setattr(self, attr, cleaned)
+        return self
+
+
+class ChurnStateResponse(BaseModel):
+    """Tenant-isolated point-in-time churn state response."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tenant_id: str
+    entity_id: str
+    engine_name: str
+    decision_score: float
+    recommendation: str
+    evaluated_on: date
+    last_sell_on: Optional[date] = None
+    subject_id: Optional[str] = None
+    audit_id: Optional[str] = None
+
+
+@router.post(
+    "/churn-states",
+    response_model=ChurnStateResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Save a tenant-scoped point-in-time churn state snapshot",
+)
+async def save_churn_state(
+    payload: ChurnStateCreateRequest,
+    request: Request,
+    _principal: AuthPrincipal = Depends(require_tenant_principal),
+) -> ChurnStateResponse:
+    """Persist or update churn control state for `(tenant_id, entity_id, engine_name, evaluated_on)`."""
+    session_factory = getattr(request.app.state, "db_session_factory", None)
+    if session_factory is None:
+        raise HTTPException(status_code=503, detail="Audit ledger database is not configured.")
+    tenant_id = resolve_runtime_tenant_id(request)
+    snap = ChurnStateSnapshot(
+        tenant_id=tenant_id,
+        entity_id=payload.entity_id,
+        engine_name=payload.engine_name,
+        decision_score=float(payload.decision_score),
+        recommendation=payload.recommendation,
+        evaluated_on=payload.evaluated_on,
+        last_sell_on=payload.last_sell_on,
+        subject_id=payload.subject_id,
+        audit_id=payload.audit_id,
+    )
+
+    def _save() -> None:
+        with SqlAlchemyUnitOfWork(session_factory) as uow:
+            uow.churn_states.save_state(snap)
+            uow.commit()
+
+    await anyio.to_thread.run_sync(_save)
+    return ChurnStateResponse(
+        tenant_id=snap.tenant_id,
+        entity_id=snap.entity_id,
+        engine_name=snap.engine_name,
+        decision_score=snap.decision_score,
+        recommendation=snap.recommendation,
+        evaluated_on=snap.evaluated_on,
+        last_sell_on=snap.last_sell_on,
+        subject_id=snap.subject_id,
+        audit_id=snap.audit_id,
+    )
+
+
+@router.get(
+    "/churn-states/latest",
+    response_model=ChurnStateResponse,
+    summary="Fetch latest point-in-time churn state strictly within caller tenant",
+)
+async def get_latest_churn_state(
+    request: Request,
+    entity_id: str = Query(..., min_length=1, max_length=64),
+    engine_name: str = Query(..., min_length=1, max_length=64),
+    as_of_date: Optional[date] = Query(default=None),
+    _principal: AuthPrincipal = Depends(require_tenant_principal),
+) -> ChurnStateResponse:
+    """Fetch latest churn state with `evaluated_on <= as_of_date` inside caller tenant."""
+    session_factory = getattr(request.app.state, "db_session_factory", None)
+    if session_factory is None:
+        raise HTTPException(status_code=503, detail="Audit ledger database is not configured.")
+    tenant_id = resolve_runtime_tenant_id(request)
+
+    def _fetch():  # type: ignore[no-untyped-def]
+        with SqlAlchemyUnitOfWork(session_factory) as uow:
+            return uow.churn_states.get_latest_state(
+                tenant_id=tenant_id,
+                entity_id=entity_id.strip(),
+                engine_name=engine_name.strip(),
+                as_of_date=as_of_date,
+            )
+
+    snap = await anyio.to_thread.run_sync(_fetch)
+    if snap is None:
+        raise HTTPException(status_code=404, detail="No churn state snapshot found.")
+    return ChurnStateResponse(
+        tenant_id=snap.tenant_id,
+        entity_id=snap.entity_id,
+        engine_name=snap.engine_name,
+        decision_score=snap.decision_score,
+        recommendation=snap.recommendation,
+        evaluated_on=snap.evaluated_on,
+        last_sell_on=snap.last_sell_on,
+        subject_id=snap.subject_id,
+        audit_id=snap.audit_id,
+    )
