@@ -233,8 +233,205 @@ def test_api_endpoints_persist_audit_enforce_idempotency_and_isolate_tenants(
 
 
 def test_audit_routes_return_503_when_database_unconfigured() -> None:
-    """Stateless mode without DATABASE_URL keeps compute endpoints working and returns 503 on /audit/runs."""
+    """Stateless mode without DATABASE_URL keeps compute endpoints working and returns 503 on DB routes."""
     stateless_app = create_app(settings_override=Settings())
     with TestClient(stateless_app) as client:
-        r = client.get("/api/v1/audit/runs/some-id")
-        assert r.status_code == 503
+        assert client.get("/api/v1/audit/runs/some-id").status_code == 503
+        assert client.get("/api/v1/portfolio/P1/snapshots").status_code == 503
+
+
+def test_input_snapshot_churn_state_and_portfolio_snapshot_apis(tmp_path: Path) -> None:
+    """Verify tenant isolation, PIT resolution, duplicate 409s, and 403/422 guards on DB persistence APIs."""
+    app = _setup_migrated_app(tmp_path)
+    alpha = {"Authorization": "Bearer tenant:alpha"}
+    beta = {"Authorization": "Bearer tenant:beta"}
+    no_tenant = {"Authorization": "Bearer no-tenant"}
+
+    with TestClient(app) as client:
+        # 1. Input snapshots (PIT restatement resolution + 409 duplicate + 422 bad PIT date)
+        assert (
+            client.post(
+                "/api/v1/audit/input-snapshots",
+                headers=no_tenant,
+                json={
+                    "entity_id": "TCS",
+                    "source_domain": "financial_statement",
+                    "period_end": "2026-03-31",
+                    "available_as_of": "2026-04-20",
+                    "statement_basis": "CONSOLIDATED",
+                    "restatement_sequence": 0,
+                    "normalized_payload_json": {"rev": 100.0},
+                },
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/v1/audit/input-snapshots",
+                headers=alpha,
+                json={
+                    "entity_id": "TCS",
+                    "source_domain": "financial_statement",
+                    "period_end": "2026-03-31",
+                    "available_as_of": "2026-03-01",
+                    "statement_basis": "CONSOLIDATED",
+                },
+            ).status_code
+            == 422
+        )
+
+        s0 = client.post(
+            "/api/v1/audit/input-snapshots",
+            headers=alpha,
+            json={
+                "entity_id": "TCS",
+                "source_domain": "financial_statement",
+                "period_end": "2026-03-31",
+                "available_as_of": "2026-04-20",
+                "statement_basis": "CONSOLIDATED",
+                "restatement_sequence": 0,
+                "normalized_payload_json": {"rev": 250.0},
+            },
+        )
+        assert s0.status_code == 201
+        assert (
+            client.post(
+                "/api/v1/audit/input-snapshots",
+                headers=alpha,
+                json={
+                    "entity_id": "TCS",
+                    "source_domain": "financial_statement",
+                    "period_end": "2026-03-31",
+                    "available_as_of": "2026-04-20",
+                    "statement_basis": "CONSOLIDATED",
+                    "restatement_sequence": 0,
+                    "normalized_payload_json": {"rev": 250.0},
+                },
+            ).status_code
+            == 409
+        )
+        s1 = client.post(
+            "/api/v1/audit/input-snapshots",
+            headers=alpha,
+            json={
+                "entity_id": "TCS",
+                "source_domain": "financial_statement",
+                "period_end": "2026-03-31",
+                "available_as_of": "2026-05-15",
+                "statement_basis": "CONSOLIDATED",
+                "restatement_sequence": 1,
+                "normalized_payload_json": {"rev": 255.0},
+            },
+        )
+        assert s1.status_code == 201
+
+        r_apr = client.get(
+            "/api/v1/audit/input-snapshots/resolve",
+            headers=alpha,
+            params={
+                "entity_id": "TCS",
+                "source_domain": "financial_statement",
+                "period_end": "2026-03-31",
+                "statement_basis": "CONSOLIDATED",
+                "as_of_date": "2026-04-30",
+            },
+        )
+        assert r_apr.status_code == 200 and r_apr.json()["restatement_sequence"] == 0
+        r_jun = client.get(
+            "/api/v1/audit/input-snapshots/resolve",
+            headers=alpha,
+            params={
+                "entity_id": "TCS",
+                "source_domain": "financial_statement",
+                "period_end": "2026-03-31",
+                "statement_basis": "CONSOLIDATED",
+                "as_of_date": "2026-06-01",
+            },
+        )
+        assert r_jun.status_code == 200 and r_jun.json()["restatement_sequence"] == 1
+        # Cross-tenant isolation -> 404
+        assert (
+            client.get(
+                "/api/v1/audit/input-snapshots/resolve",
+                headers=beta,
+                params={
+                    "entity_id": "TCS",
+                    "source_domain": "financial_statement",
+                    "period_end": "2026-03-31",
+                    "statement_basis": "CONSOLIDATED",
+                    "as_of_date": "2026-06-01",
+                },
+            ).status_code
+            == 404
+        )
+
+        # 2. Churn state persistence + PIT query + tenant isolation
+        c1 = client.post(
+            "/api/v1/audit/churn-states",
+            headers=alpha,
+            json={
+                "entity_id": "TCS",
+                "engine_name": "equity_scoring",
+                "decision_score": 0.81,
+                "recommendation": "BUY",
+                "evaluated_on": "2026-05-01",
+            },
+        )
+        assert c1.status_code == 201
+        c2 = client.post(
+            "/api/v1/audit/churn-states",
+            headers=alpha,
+            json={
+                "entity_id": "TCS",
+                "engine_name": "equity_scoring",
+                "decision_score": 0.42,
+                "recommendation": "SELL",
+                "evaluated_on": "2026-06-01",
+                "last_sell_on": "2026-06-01",
+            },
+        )
+        assert c2.status_code == 201
+
+        assert (
+            client.get(
+                "/api/v1/audit/churn-states/latest",
+                headers=alpha,
+                params={"entity_id": "TCS", "engine_name": "equity_scoring", "as_of_date": "2026-05-15"},
+            ).json()["recommendation"]
+            == "BUY"
+        )
+        assert (
+            client.get(
+                "/api/v1/audit/churn-states/latest",
+                headers=beta,
+                params={"entity_id": "TCS", "engine_name": "equity_scoring"},
+            ).status_code
+            == 404
+        )
+
+        # 3. Portfolio snapshots persistence + chronological listing + tenant isolation
+        p2 = client.post(
+            "/api/v1/portfolio/snapshots",
+            headers=alpha,
+            json={
+                "portfolio_id": "PORT_MAIN",
+                "snapshot_date": "2026-05-15",
+                "total_value_inr": 110_000.0,
+                "target_weights_json": {"EQ": 0.8, "CASH": 0.2},
+            },
+        )
+        p1 = client.post(
+            "/api/v1/portfolio/snapshots",
+            headers=alpha,
+            json={
+                "portfolio_id": "PORT_MAIN",
+                "snapshot_date": "2026-05-01",
+                "total_value_inr": 100_000.0,
+                "target_weights_json": {"EQ": 0.7, "CASH": 0.3},
+            },
+        )
+        assert p1.status_code == 201 and p2.status_code == 201
+        listed = client.get("/api/v1/portfolio/PORT_MAIN/snapshots", headers=alpha)
+        assert listed.status_code == 200
+        assert [row["snapshot_date"] for row in listed.json()] == ["2026-05-01", "2026-05-15"]
+        assert client.get("/api/v1/portfolio/PORT_MAIN/snapshots", headers=beta).json() == []

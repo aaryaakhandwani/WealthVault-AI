@@ -16,11 +16,13 @@ WealthVault-AI/
 │   ├── api/
 │   │   └── v1/
 │   │       ├── endpoints/
+│   │       │   ├── audit.py            # /audit/runs, /input-snapshots, /churn-states
 │   │       │   ├── financial.py        # /financial/analyze, /equity/score, /health-score
 │   │       │   ├── health.py           # /health & /ready (+ /api/v1/*)
 │   │       │   ├── liquidation.py      # /liquidation/plan & /calibration-diagnostics
-│   │       │   ├── portfolio.py        # /portfolio/analyze, /mutual-funds/evaluate, /rebalance-proposal
-│   │       │   └── recommendations.py  # /recommendations/gold
+│   │       │   ├── portfolio.py        # /portfolio/analyze, /mutual-funds/evaluate, /rebalance-proposal, /snapshots
+│   │       │   ├── recommendations.py  # /recommendations/gold
+│   │       │   └── risk.py             # /risk/metrics, /risk/regime, /risk/stress
 │   │       └── router.py               # API v1 endpoint aggregator
 │   ├── core/
 │   │   ├── config.py                   # Pydantic Settings & strict production fail-closed checks
@@ -49,12 +51,12 @@ WealthVault-AI/
 
 ## Implemented Engines & Endpoints
 
-* **System, Auth & Persistence (`src/api/v1/endpoints/health.py`, `src/core/`, `src/db/`, `src/main.py`):**
-  * `GET /health`, `GET /ready` (verifies database connectivity when `DATABASE_URL` is set, returning `200`/`503`), plus `/api/v1/*` aliases and sanitized `X-Request-ID` propagation.
-  * Standards-based OIDC/JWKS (`RS256`/`ES256`) JWT verifier with tenant/scope enforcement (`AUTH_ENFORCEMENT_MODE="required"` enforced when `ENVIRONMENT="production"`).
-  * Tenant-isolated SQLAlchemy 2.x + PostgreSQL/Alembic persistence (`input_snapshots`, `calculation_audit_runs`, `churn_state_history`, `portfolio_snapshots`).
+* **System, Auth & Persistence (`src/api/v1/endpoints/health.py`, `src/api/v1/endpoints/audit.py`, `src/core/`, `src/db/`, `src/main.py`):**
+  * `GET /health`, `GET /ready` (non-blocking DB probe returning `200`/`503`), plus `/api/v1/*` aliases and sanitized `X-Request-ID` propagation.
+  * Standards-based OIDC/JWKS (`RS256`/`ES256`) JWT verifier with tenant/scope enforcement and configurable clock-skew leeway (`AUTH_ENFORCEMENT_MODE="required"` enforced when `ENVIRONMENT="production"`).
+  * Tenant-isolated SQLAlchemy 2.x + PostgreSQL/Alembic persistence (`input_snapshots`, `calculation_audit_runs`, `churn_state_history`, `portfolio_snapshots` via migrations `0001`–`0002`), wired across all `POST /api/v1/*` calculation endpoints (`X-Audit-ID`, `Idempotency-Key` `409 Conflict`) plus `/api/v1/audit/runs`, `/api/v1/audit/input-snapshots`, `/api/v1/audit/churn-states`, and `/api/v1/portfolio/snapshots`.
   * Bounded zero-credential CSV market-price, corporate-action, and point-in-time filing ingestion (`src/core/csv_ingestion.py`).
-* **Quantitative Risk & Regime (`src/risk/`):** Daily returns, 252-day annualized volatility, Sharpe/Sortino ratios, non-negative/signed drawdown & `MaxDD`, recovery days, historical VaR/CVaR, volatility clustering, `DiversificationScore`, 4-state `EquityMarketRegime`, and crash/shock stress testing.
+* **Quantitative Risk & Regime (`src/risk/`, `src/api/v1/endpoints/risk.py`):** `POST /api/v1/risk/metrics`, `POST /api/v1/risk/regime`, `POST /api/v1/risk/stress` (daily returns, 252-day annualized volatility, Sharpe/Sortino ratios, non-negative/signed drawdown & `MaxDD`, recovery days, historical VaR/CVaR, volatility clustering, `DiversificationScore`, 4-state `EquityMarketRegime`, and crash/shock stress testing).
 * **Finance Statement, Peer Benchmarking, Health & Equity Scoring (`src/financial/`):**
   * `POST /api/v1/financial/analyze`: Scope guard (`OUT_OF_SCOPE_V1`), INR Crore / FX normalization, balance-sheet reconciliation, profitability/ROIC, liquidity, leverage, cash-flow persistence warnings, CCC/efficiency, YoY & 3Y/5Y growth consistency, valuation multiples.
   * `POST /api/v1/financial/equity/score`: Multi-factor equity scoring (`FundamentalScore`, `QuarterlyScore`, `MomentumScore`/`MomentumScore*`, `RiskScore`, `ValueScore`, `USPScore`/`USPScore*`, `BaselineHealth`, IC/RankIC `OptimizedWeightedScore`, regime-aware `FinalScore^(r)`, churn control).
@@ -64,6 +66,7 @@ WealthVault-AI/
   * `POST /api/v1/portfolio/analyze`
   * `POST /api/v1/portfolio/mutual-funds/evaluate`
   * `POST /api/v1/portfolio/rebalance-proposal` (`PROPOSAL_ONLY` deterministic reallocation deltas with explicit PRQ-05 omissions and canonical SHA-256 audit digests).
+  * `POST /api/v1/portfolio/snapshots` & `GET /api/v1/portfolio/{portfolio_id}/snapshots` (chronological tenant-isolated valuation & target snapshots).
 * **Gold Decision Engine v1.0 (`src/recommendations/`):** `POST /api/v1/recommendations/gold`.
 
 ---
