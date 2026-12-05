@@ -84,7 +84,7 @@ def test_postgres16_migrations_constraints_savepoints_and_api_audit() -> None:
 
     command.downgrade(cfg, "0001_initial_tenant_persistence")
     command.downgrade(cfg, "base")
-    assert inspector.get_table_names() == ["alembic_version"]
+    assert inspect(engine).get_table_names() == ["alembic_version"]
     command.upgrade(cfg, "head")
 
     session_factory = create_session_factory(engine)
