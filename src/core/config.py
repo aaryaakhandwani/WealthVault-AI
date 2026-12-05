@@ -112,6 +112,10 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "Wildcard '*' in ALLOWED_ORIGINS is not permitted when ENVIRONMENT=production."
                 )
+            if any(host == "*" for host in self.TRUSTED_HOSTS):
+                raise ValueError(
+                    "Wildcard '*' in TRUSTED_HOSTS is not permitted when ENVIRONMENT=production."
+                )
             if self.AUTH_ENFORCEMENT_MODE != "required":
                 raise ValueError(
                     "AUTH_ENFORCEMENT_MODE='required' is mandatory when ENVIRONMENT=production."

@@ -250,3 +250,17 @@ def require_scopes(*required_scopes: str) -> Callable[..., AuthPrincipal]:
         return principal
 
     return _dependency
+
+
+async def require_tenant_principal(
+    request: Request,
+    principal: AuthPrincipal = Depends(get_current_principal),
+) -> AuthPrincipal:
+    """Enforce non-empty `tenant_id` on tenant-scoped endpoints when auth is required."""
+    mode: str = getattr(request.app.state, "auth_enforcement_mode", "disabled")
+    if mode == "required" and (not principal.tenant_id or not principal.tenant_id.strip()):
+        raise HTTPException(
+            status_code=403,
+            detail="Authenticated principal missing required tenant_id claim.",
+        )
+    return principal
