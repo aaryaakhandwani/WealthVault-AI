@@ -6,6 +6,7 @@ from datetime import date, datetime
 from typing import Any, Optional
 
 from sqlalchemy import (
+    CheckConstraint,
     Date,
     DateTime,
     Float,
@@ -44,6 +45,14 @@ class InputSnapshotORM(Base):
             "tenant_id",
             "entity_id",
             "available_as_of",
+        ),
+        CheckConstraint(
+            "available_as_of >= period_end",
+            name="ck_input_snapshots_pit_order",
+        ),
+        CheckConstraint(
+            "restatement_sequence >= 0",
+            name="ck_input_snapshots_restatement_nonneg",
         ),
     )
 
@@ -144,6 +153,10 @@ class PortfolioSnapshotORM(Base):
             "tenant_id",
             "portfolio_id",
             "snapshot_date",
+        ),
+        CheckConstraint(
+            "total_value_inr >= 0.0",
+            name="ck_portfolio_snapshots_total_nonneg",
         ),
     )
 

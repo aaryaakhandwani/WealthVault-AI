@@ -93,6 +93,11 @@ class CalculationAuditRecord:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "tenant_id", require_non_empty_tenant_id(self.tenant_id))
+        if self.idempotency_key is not None:
+            cleaned_key = self.idempotency_key.strip()
+            if not cleaned_key:
+                raise PersistenceValidationError("idempotency_key cannot be empty whitespace.")
+            object.__setattr__(self, "idempotency_key", cleaned_key)
 
 
 @dataclass(frozen=True)

@@ -1,8 +1,12 @@
 """FastAPI v1 endpoints for the Smart Liquidation Engine."""
 
-from fastapi import APIRouter, HTTPException, Query
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict
 
+from src.core.audit_runtime import execute_audited_endpoint_async
+from src.core.persistence import AuditRunStatus
 from src.liquidation.engine import LiquidationPlan, SmartLiquidationEngine
 from src.liquidation.enums import MarketState
 from src.liquidation.exceptions import LiquidationError
@@ -64,7 +68,11 @@ class CalibrationDiagnosticsResponse(BaseModel):
         "to non-negative [0, 1] magnitudes by ETL prior to calling this endpoint."
     ),
 )
-async def create_liquidation_plan(request: LiquidationRequest) -> LiquidationPlan:
+async def create_liquidation_plan(
+    request: LiquidationRequest,
+    http_request: Request,
+    http_response: Response,
+) -> LiquidationPlan:
     """Compute a deterministic liquidation plan for a validated request."""
     if len(request.assets) > MAX_API_ASSETS:
         raise HTTPException(
@@ -74,8 +82,28 @@ async def create_liquidation_plan(request: LiquidationRequest) -> LiquidationPla
                 f"of {MAX_API_ASSETS} assets."
             ),
         )
+    as_of = max(
+        (a.timestamp.date() for a in request.assets),
+        default=datetime.now(timezone.utc).date(),
+    )
     try:
-        return _ENGINE.evaluate(request)
+        return await execute_audited_endpoint_async(
+            http_request=http_request,
+            http_response=http_response,
+            request_payload=request,
+            engine_name="smart_liquidation",
+            engine_version="2.0.0",
+            config_version="DEC-A01..J01",
+            as_of_date=as_of,
+            run_fn=lambda: _ENGINE.evaluate(request),
+            status_extractor=lambda _plan: AuditRunStatus.SUCCEEDED,
+            summary_extractor=lambda plan: {
+                "requested_amount": plan.requested_amount,
+                "total_liquidated": plan.total_liquidated,
+                "shortfall": plan.shortfall,
+                "scored_assets": len(plan.scores),
+            },
+        )
     except LiquidationError as exc:
         raise HTTPException(
             status_code=422,
