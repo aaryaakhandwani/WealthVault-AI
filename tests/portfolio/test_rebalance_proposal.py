@@ -245,3 +245,66 @@ def test_idempotency_audit_persistence_and_api_endpoint() -> None:
         },
     )
     assert bad_http.status_code == 422
+
+
+def test_deadband_overdraft_detected_and_arithmetic_invariants_hold_across_scenarios() -> None:
+    """Deadband holding that would overspend portfolio fails closed; valid cases preserve exact conservation."""
+    # EQ_A: 0.40 -> 0.50 (+0.10 BUY), BOND_B: 0.30 -> 0.28 (-0.02 suppressed by deadband 0.03), CASH_C: 0.30 -> 0.22 (-0.08 SELL)
+    # Retaining BOND_B at 0.30 + EQ_A at 0.50 + CASH_C at 0.22 = 1.02 (> 1.0): must NOT silently clamp cash!
+    overdraft_req = RebalanceProposalRequest(
+        portfolio=PortfolioValuationRequest(
+            portfolio_id="PORT_DEADBAND",
+            valuation_date=date(2026, 4, 20),
+            holdings=[
+                HoldingPositionInput(holding_id="EQ_A", asset_type=AssetType.STOCK, asset_class=AssetClass.EQUITY, market_value=40_000.0),
+                HoldingPositionInput(holding_id="BOND_B", asset_type=AssetType.BOND, asset_class=AssetClass.DEBT, market_value=30_000.0),
+                HoldingPositionInput(holding_id="CASH_C", asset_type=AssetType.CASH, asset_class=AssetClass.CASH, market_value=30_000.0),
+            ],
+        ),
+        target_weights={"EQ_A": 0.50, "BOND_B": 0.28, "CASH_C": 0.22},
+        min_trade_threshold_weight=0.03,
+    )
+    overdraft_res = generate_rebalance_proposal(overdraft_req)
+    assert overdraft_res.feasible is False
+    assert overdraft_res.proposal_status == ValidityStatus.OUTLIER_REVIEW
+    assert any(i.code == "DEADBAND_FUNDING_SHORTFALL" for i in overdraft_res.issues)
+    assert overdraft_res.proposed_cash_reserve_weight == pytest.approx(-0.02)
+
+    # Randomized deterministic conservation invariants across multiple allocations & funding flows
+    import random
+
+    rng = random.Random(20261205)
+    for idx in range(25):
+        mvs = [rng.uniform(5_000.0, 250_000.0) for _ in range(4)]
+        raw_t = [rng.uniform(0.05, 1.0) for _ in range(4)]
+        reserve = rng.uniform(0.0, 0.20)
+        scale = (1.0 - reserve) / sum(raw_t)
+        tgt_vals = [w * scale for w in raw_t]
+        ext_cash = rng.uniform(0.0, 100_000.0)
+        req = RebalanceProposalRequest(
+            portfolio=PortfolioValuationRequest(
+                portfolio_id=f"PROP_{idx}",
+                valuation_date=date(2026, 4, 20),
+                holdings=[
+                    HoldingPositionInput(
+                        holding_id=f"H_{j}",
+                        asset_type=AssetType.STOCK,
+                        asset_class=AssetClass.EQUITY,
+                        market_value=mvs[j],
+                    )
+                    for j in range(4)
+                ],
+            ),
+            target_weights={f"H_{j}": tgt_vals[j] for j in range(4)},
+            target_cash_reserve_weight=reserve,
+            external_cash_contribution=ext_cash,
+            transaction_cost_rate=0.0015,
+        )
+        r_a = generate_rebalance_proposal(req)
+        r_b = generate_rebalance_proposal(req)
+        assert r_a.proposal_digest_sha256 == r_b.proposal_digest_sha256
+        assert r_a.execution_mode == "PROPOSAL_ONLY"
+        assert sum(h.proposed_weight for h in r_a.holdings) + r_a.proposed_cash_reserve_weight == pytest.approx(1.0)
+        assert r_a.total_buy_value - r_a.total_sell_value == pytest.approx(r_a.net_cash_used_by_trades)
+        assert r_a.net_cash_used_by_trades + r_a.proposed_cash_reserve_value == pytest.approx(ext_cash)
+        assert r_a.estimated_transaction_cost == pytest.approx(r_a.gross_traded_value * 0.0015)

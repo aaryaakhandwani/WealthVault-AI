@@ -346,7 +346,7 @@ def generate_rebalance_proposal(
             proposed_weights[hid] = tgt_w
 
     pre_cash_reserve_w = _clean_zero(float(request.external_cash_contribution) / post_total)
-    raw_prop_cash_w = _clean_zero(max(0.0, 1.0 - sum(proposed_weights.values())))
+    raw_prop_cash_w = _clean_zero(1.0 - sum(proposed_weights.values()))
     raw_turnover = _clean_zero(
         0.5
         * (
@@ -356,6 +356,19 @@ def generate_rebalance_proposal(
     )
 
     feasible = True
+    if raw_prop_cash_w < -1e-6:
+        feasible = False
+        issues.append(
+            PortfolioDataIssue(
+                code="DEADBAND_FUNDING_SHORTFALL",
+                status=ValidityStatus.OUTLIER_REVIEW,
+                message=(
+                    f"Retaining positions within min_trade_threshold_weight left allocated weight sum "
+                    f"{sum(proposed_weights.values()):.6f} > 1.0 (funding deficit {-raw_prop_cash_w:.6f})."
+                ),
+            )
+        )
+
     if request.max_turnover is not None and raw_turnover > float(request.max_turnover) + 1e-9:
         if request.dampen_to_max_turnover and raw_turnover > 0.0:
             scale = float(request.max_turnover) / raw_turnover
@@ -381,7 +394,7 @@ def generate_rebalance_proposal(
                 )
             )
 
-    prop_cash_reserve_w = _clean_zero(max(0.0, 1.0 - sum(proposed_weights.values())))
+    prop_cash_reserve_w = _clean_zero(1.0 - sum(proposed_weights.values()))
     prop_cash_reserve_val = _clean_zero(prop_cash_reserve_w * post_total)
     final_turnover = _clean_zero(
         0.5

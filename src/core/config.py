@@ -5,18 +5,7 @@ import json
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-_ALLOWED_OIDC_ASYMMETRIC_ALGS = {
-    "RS256",
-    "RS384",
-    "RS512",
-    "PS256",
-    "PS384",
-    "PS512",
-    "ES256",
-    "ES384",
-    "ES512",
-    "EdDSA",
-}
+from src.core.security import ALLOWED_OIDC_ASYMMETRIC_ALGS
 
 
 class Settings(BaseSettings):
@@ -48,6 +37,7 @@ class Settings(BaseSettings):
     OIDC_TENANT_CLAIM: str = "tenant_id"
     OIDC_SCOPE_CLAIM: str = "scope"
     OIDC_JWKS_CACHE_TTL_SECONDS: int = Field(default=300, ge=30, le=86400)
+    OIDC_CLOCK_SKEW_LEEWAY_SECONDS: int = Field(default=30, ge=0, le=300)
 
     # Tenant-aware PostgreSQL 15/16 + SQLAlchemy 2.x persistence
     DATABASE_URL: Optional[str] = None
@@ -98,7 +88,7 @@ class Settings(BaseSettings):
             )
         if not self.OIDC_ALGORITHMS:
             raise ValueError("OIDC_ALGORITHMS cannot be empty.")
-        invalid_algs = [a for a in self.OIDC_ALGORITHMS if a not in _ALLOWED_OIDC_ASYMMETRIC_ALGS]
+        invalid_algs = [a for a in self.OIDC_ALGORITHMS if a not in ALLOWED_OIDC_ASYMMETRIC_ALGS]
         if invalid_algs:
             raise ValueError(
                 f"Unsupported or insecure OIDC algorithm(s) {invalid_algs}; "

@@ -217,3 +217,132 @@ def test_oidc_verifier_rejects_expired_wrong_aud_alg_confusion_and_jwks_outage()
                 headers={"Authorization": f"Bearer {wrong_aud}"},
             )
             assert r_down.status_code == 503
+
+
+def test_oidc_verifier_clock_skew_nbf_key_rotation_and_claim_guards() -> None:
+    """Verify constructor alg whitelist, leeway bounds, future nbf, JWKS key rotation, and claim types."""
+    rsa_priv1, rsa_jwk1, _, _ = _generate_rsa_and_ec_keys()
+    rsa_priv2 = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    rsa_jwk2 = jwt.algorithms.RSAAlgorithm.to_jwk(rsa_priv2.public_key(), as_dict=True)
+    rsa_jwk2["kid"] = "rsa-key-2"
+
+    # Constructor itself rejects symmetric / none algorithms and invalid leeway
+    with pytest.raises(ValueError, match="Disallowed JWT signing algorithm"):
+        OidcJwtAuthVerifier(
+            issuer="https://auth.example.com/",
+            audience="wealthvault-api",
+            jwk_client=_StaticJwkClient({"rsa-key-1": rsa_jwk1}),  # type: ignore[arg-type]
+            algorithms=("HS256",),
+        )
+    with pytest.raises(ValueError, match="leeway_seconds"):
+        OidcJwtAuthVerifier(
+            issuer="https://auth.example.com/",
+            audience="wealthvault-api",
+            jwk_client=_StaticJwkClient({"rsa-key-1": rsa_jwk1}),  # type: ignore[arg-type]
+            leeway_seconds=999,
+        )
+
+    class _RotatingJwkClient(_StaticJwkClient):
+        def __init__(self) -> None:
+            super().__init__({"rsa-key-1": rsa_jwk1})
+            self.refreshes = 0
+
+        def get_signing_key_from_jwt(self, token: str) -> PyJWK:
+            kid = jwt.get_unverified_header(token).get("kid")
+            if kid not in self._keys_by_kid and self.refreshes == 0:
+                self.refreshes += 1
+                self._keys_by_kid["rsa-key-2"] = rsa_jwk2
+            return super().get_signing_key_from_jwt(token)
+
+    now = int(time.time())
+    # Token expired by 10s passes under leeway=30, fails under leeway=0
+    slightly_expired = jwt.encode(
+        {
+            "sub": "u1",
+            "iss": "https://auth.example.com/",
+            "aud": "wealthvault-api",
+            "exp": now - 10,
+            "tenant_id": "org-a",
+        },
+        rsa_priv1,
+        algorithm="RS256",
+        headers={"kid": "rsa-key-1"},
+    )
+    future_nbf = jwt.encode(
+        {
+            "sub": "u1",
+            "iss": "https://auth.example.com/",
+            "aud": "wealthvault-api",
+            "exp": now + 600,
+            "nbf": now + 120,
+        },
+        rsa_priv1,
+        algorithm="RS256",
+        headers={"kid": "rsa-key-1"},
+    )
+    bad_tenant_type = jwt.encode(
+        {
+            "sub": "u1",
+            "iss": "https://auth.example.com/",
+            "aud": "wealthvault-api",
+            "exp": now + 300,
+            "tenant_id": 12345,
+        },
+        rsa_priv1,
+        algorithm="RS256",
+        headers={"kid": "rsa-key-1"},
+    )
+    rotated_token = jwt.encode(
+        {
+            "sub": "u1",
+            "iss": "https://auth.example.com/",
+            "aud": "wealthvault-api",
+            "exp": now + 300,
+            "tenant_id": "org-rotated",
+        },
+        rsa_priv2,
+        algorithm="RS256",
+        headers={"kid": "rsa-key-2"},
+    )
+
+    strict_app = create_app(
+        settings_override=Settings(AUTH_ENFORCEMENT_MODE="required"),
+        auth_verifier=OidcJwtAuthVerifier(
+            issuer="https://auth.example.com/",
+            audience="wealthvault-api",
+            jwk_client=_RotatingJwkClient(),  # type: ignore[arg-type]
+            leeway_seconds=0,
+        ),
+    )
+    with TestClient(strict_app) as c_strict:
+        assert (
+            c_strict.get("/api/v1/health", headers={"Authorization": f"Bearer {slightly_expired}"}).status_code
+            == 401
+        )
+        assert (
+            c_strict.get("/api/v1/health", headers={"Authorization": f"Bearer {future_nbf}"}).status_code
+            == 401
+        )
+        assert (
+            c_strict.get("/api/v1/health", headers={"Authorization": f"Bearer {bad_tenant_type}"}).status_code
+            == 401
+        )
+        assert (
+            c_strict.get("/api/v1/health", headers={"Authorization": f"Bearer {rotated_token}"}).status_code
+            == 200
+        )
+
+    leeway_app = create_app(
+        settings_override=Settings(AUTH_ENFORCEMENT_MODE="required"),
+        auth_verifier=OidcJwtAuthVerifier(
+            issuer="https://auth.example.com/",
+            audience="wealthvault-api",
+            jwk_client=_StaticJwkClient({"rsa-key-1": rsa_jwk1}),  # type: ignore[arg-type]
+            leeway_seconds=30,
+        ),
+    )
+    with TestClient(leeway_app) as c_leeway:
+        assert (
+            c_leeway.get("/api/v1/health", headers={"Authorization": f"Bearer {slightly_expired}"}).status_code
+            == 200
+        )
