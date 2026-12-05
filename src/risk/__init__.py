@@ -20,6 +20,23 @@ from src.risk.regime import (
     RegimeThresholds,
     classify_market_regime,
 )
+from src.risk.schemas import (
+    CrashWindowInput,
+    CrashWindowOutcomeOutput,
+    CrashWindowSummaryOutput,
+    HistoricalVaROutput,
+    RegimeThresholdsInput,
+    RiskMetricsRequest,
+    RiskMetricsResponse,
+    RiskRegimeRequest,
+    RiskRegimeResponse,
+    RiskStressRequest,
+    RiskStressResponse,
+    ShockScenarioOutput,
+    evaluate_risk_metrics,
+    evaluate_risk_regime,
+    evaluate_risk_stress,
+)
 from src.risk.stress import (
     CrashWindowOutcome,
     StressScenarioResult,
@@ -28,13 +45,25 @@ from src.risk.stress import (
 )
 
 __all__ = [
+    "CrashWindowInput",
     "CrashWindowOutcome",
+    "CrashWindowOutcomeOutput",
+    "CrashWindowSummaryOutput",
     "EquityMarketRegime",
+    "HistoricalVaROutput",
     "HistoricalVaRResult",
     "MarketRegimeAssessment",
     "RegimeThresholds",
+    "RegimeThresholdsInput",
     "RiskError",
+    "RiskMetricsRequest",
+    "RiskMetricsResponse",
+    "RiskRegimeRequest",
+    "RiskRegimeResponse",
+    "RiskStressRequest",
+    "RiskStressResponse",
     "RiskValidationError",
+    "ShockScenarioOutput",
     "StressScenarioResult",
     "apply_portfolio_stress_shocks",
     "classify_market_regime",
@@ -49,4 +78,7 @@ __all__ = [
     "compute_sortino_ratio",
     "compute_volatility_clustering",
     "evaluate_crash_windows",
+    "evaluate_risk_metrics",
+    "evaluate_risk_regime",
+    "evaluate_risk_stress",
 ]
