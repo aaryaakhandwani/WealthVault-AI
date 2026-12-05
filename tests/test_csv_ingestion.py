@@ -200,3 +200,36 @@ def test_csv_fundamental_filing_provider_pit_and_restatements(tmp_path: Path) ->
     )
     with pytest.raises(IngestionValidationError, match="duplicate filing record"):
         parse_point_in_time_filings_csv(dup_csv)
+
+
+def test_csv_numeric_underscores_and_corporate_action_exdate_boundaries() -> None:
+    """Reject Python underscore literals and verify ex_date boundary + consolidation invariance."""
+    with pytest.raises(IngestionValidationError, match="invalid float"):
+        parse_market_prices_csv("symbol,trade_date,raw_close\nTCS,2026-03-01,1_000.0\n")
+    with pytest.raises(IngestionValidationError, match="invalid restatement_sequence"):
+        parse_point_in_time_filings_csv(
+            "entity_id,period_end,statement_basis,available_as_of,restatement_sequence,revenue\n"
+            "TCS,2026-03-31,CONSOLIDATED,2026-04-20,1_0,250000\n"
+        )
+
+    # ex_date == trade_date must NOT back-adjust that day's price; consolidation preserves market cap
+    prices = (
+        "symbol,trade_date,raw_close,raw_shares_outstanding\n"
+        "XYZ,2026-03-01,50.0,1000.0\n"
+        "XYZ,2026-03-02,250.0,200.0\n"
+    )
+    actions = (
+        "symbol,ex_date,ratio_new_per_old,action_type\n"
+        "XYZ,2026-03-02,0.2,CONSOLIDATION\n"
+    )
+    provider = CsvMarketDataProvider.from_csv_texts(prices, actions_csv=actions)
+    adj = provider.fetch_adjusted_price_history(
+        "XYZ", start_date=date(2026, 3, 1), end_date=date(2026, 3, 2)
+    )
+    # 2026-03-01 (< ex_date) is back-adjusted: 50 / 0.2 = 250, shares 1000 * 0.2 = 200 (invariant cap=50k)
+    assert adj[0].adjusted_close == pytest.approx(250.0)
+    assert adj[0].adjusted_shares_outstanding == pytest.approx(200.0)
+    assert adj[0].adjusted_close * adj[0].adjusted_shares_outstanding == pytest.approx(50_000.0)
+    # 2026-03-02 (== ex_date) is NOT adjusted
+    assert adj[1].adjusted_close == pytest.approx(250.0)
+    assert adj[1].adjustment_applied is False

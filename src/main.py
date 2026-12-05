@@ -46,6 +46,7 @@ def create_app(
             tenant_claim=settings.OIDC_TENANT_CLAIM,
             scope_claim=settings.OIDC_SCOPE_CLAIM,
             jwks_cache_ttl_seconds=settings.OIDC_JWKS_CACHE_TTL_SECONDS,
+            leeway_seconds=settings.OIDC_CLOCK_SKEW_LEEWAY_SECONDS,
         )
 
     if settings.AUTH_ENFORCEMENT_MODE == "required" and resolved_verifier is None:

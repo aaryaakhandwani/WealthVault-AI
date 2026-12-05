@@ -15,6 +15,21 @@ import jwt
 from fastapi import Depends, HTTPException, Request
 from jwt import PyJWKClient, PyJWKClientConnectionError, PyJWTError
 
+ALLOWED_OIDC_ASYMMETRIC_ALGS: frozenset[str] = frozenset(
+    {
+        "RS256",
+        "RS384",
+        "RS512",
+        "PS256",
+        "PS384",
+        "PS512",
+        "ES256",
+        "ES384",
+        "ES512",
+        "EdDSA",
+    }
+)
+
 
 @dataclass(frozen=True)
 class AuthPrincipal:
@@ -84,11 +99,14 @@ class OidcJwtAuthVerifier:
         tenant_claim: str = "tenant_id",
         scope_claim: str = "scope",
         jwks_cache_ttl_seconds: int = 300,
+        leeway_seconds: int = 30,
     ) -> None:
         clean_issuer = issuer.strip()
         clean_audience = audience.strip()
         if not clean_issuer or not clean_audience:
             raise ValueError("issuer and audience must be non-empty.")
+        if leeway_seconds < 0 or leeway_seconds > 300:
+            raise ValueError("leeway_seconds must lie in [0, 300].")
         if jwk_client is None:
             if not jwks_url or not jwks_url.strip():
                 raise ValueError("Either jwks_url or jwk_client must be supplied.")
@@ -100,6 +118,11 @@ class OidcJwtAuthVerifier:
             )
         if not algorithms:
             raise ValueError("algorithms must contain at least one asymmetric JWT algorithm.")
+        disallowed = [a for a in algorithms if a not in ALLOWED_OIDC_ASYMMETRIC_ALGS]
+        if disallowed:
+            raise ValueError(
+                f"Disallowed JWT signing algorithm(s) {disallowed}; only asymmetric JWKS algorithms are permitted."
+            )
 
         self.issuer = clean_issuer
         self.audience = clean_audience
@@ -107,6 +130,7 @@ class OidcJwtAuthVerifier:
         self.algorithms = tuple(algorithms)
         self.tenant_claim = tenant_claim
         self.scope_claim = scope_claim
+        self.leeway_seconds = int(leeway_seconds)
 
     async def verify(self, request: Request) -> AuthPrincipal:
         """Extract Bearer JWT, verify JWKS signature/claims, and build `AuthPrincipal`."""
@@ -137,6 +161,7 @@ class OidcJwtAuthVerifier:
                 algorithms=list(self.algorithms),
                 issuer=self.issuer,
                 audience=self.audience,
+                leeway=self.leeway_seconds,
                 options={"require": ["exp", "sub", "iss", "aud"]},
             )
         except PyJWKClientConnectionError as exc:
@@ -149,6 +174,10 @@ class OidcJwtAuthVerifier:
             raise AuthenticationRequiredError("JWT token missing valid subject claim.")
 
         raw_tenant = claims.get(self.tenant_claim)
+        if raw_tenant is not None and not isinstance(raw_tenant, str):
+            raise AuthenticationRequiredError(
+                f"JWT claim {self.tenant_claim!r} must be a string."
+            )
         tenant_id = (
             raw_tenant.strip()
             if isinstance(raw_tenant, str) and raw_tenant.strip()

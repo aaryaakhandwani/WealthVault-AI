@@ -163,6 +163,10 @@ def _parse_finite_float(
         if allow_blank:
             return None
         raise IngestionValidationError(f"Row {row_num}: missing required numeric column {col!r}.")
+    if "_" in raw:
+        raise IngestionValidationError(
+            f"Row {row_num}: invalid float {raw!r} in column {col!r}."
+        )
     try:
         val = float(raw)
     except ValueError as exc:
@@ -348,12 +352,11 @@ def parse_point_in_time_filings_csv(
         )
         raw_seq = row.get("restatement_sequence", "")
         if raw_seq:
-            try:
-                restatement_seq = int(raw_seq)
-            except ValueError as exc:
+            if "_" in raw_seq or not raw_seq.isdigit():
                 raise IngestionValidationError(
                     f"Row {row_num}: invalid restatement_sequence {raw_seq!r}."
-                ) from exc
+                )
+            restatement_seq = int(raw_seq)
         else:
             restatement_seq = 0
         filing_key = (entity_id, period_end, basis, restatement_seq)
