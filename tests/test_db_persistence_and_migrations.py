@@ -53,7 +53,7 @@ def test_alembic_upgrade_downgrade_roundtrip_and_sqlalchemy_tenant_isolation(
     db_url = f"sqlite:///{db_file.as_posix()}"
     cfg = _make_alembic_config(db_url)
 
-    # 1. Test upgrade head -> verify tables -> downgrade base -> verify dropped -> upgrade head
+    # 1. Test upgrade head (0002) -> verify tables & CHECK constraints -> downgrade 0001 -> downgrade base -> upgrade head
     command.upgrade(cfg, "head")
     engine = create_db_engine(db_url)
     inspector = inspect(engine)
@@ -65,6 +65,30 @@ def test_alembic_upgrade_downgrade_roundtrip_and_sqlalchemy_tenant_isolation(
     }
     assert expected_tables.issubset(set(inspector.get_table_names()))
 
+    from sqlalchemy import text
+    from sqlalchemy.exc import IntegrityError
+
+    with pytest.raises(IntegrityError):
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO input_snapshots "
+                    "(snapshot_id, tenant_id, entity_id, source_domain, period_end, available_as_of, "
+                    "statement_basis, restatement_sequence, payload_digest_sha256, normalized_payload_json, created_at_utc) "
+                    "VALUES ('bad-1', 't1', 'E1', 'financial', '2026-06-30', '2026-05-01', 'CONSOLIDATED', 0, 'x', '{}', '2026-06-30T00:00:00Z')"
+                )
+            )
+    with pytest.raises(IntegrityError):
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO portfolio_snapshots "
+                    "(portfolio_snapshot_id, tenant_id, portfolio_id, snapshot_date, total_value_inr, target_weights_json) "
+                    "VALUES ('bad-p1', 't1', 'P1', '2026-06-30', -10.0, '{}')"
+                )
+            )
+
+    command.downgrade(cfg, "0001_initial_tenant_persistence")
     command.downgrade(cfg, "base")
     inspector_after_down = inspect(engine)
     assert expected_tables.isdisjoint(set(inspector_after_down.get_table_names()))
