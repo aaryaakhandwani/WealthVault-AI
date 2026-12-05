@@ -44,6 +44,46 @@ def test_production_settings_reject_debug_wildcard_cors_and_disabled_auth() -> N
             CORS_ALLOW_CREDENTIALS=True,
         )
 
+    with pytest.raises(ValidationError, match="Wildcard '\\*' in TRUSTED_HOSTS"):
+        Settings(
+            ENVIRONMENT="production",
+            DEBUG=False,
+            TRUSTED_HOSTS=["*"],
+            AUTH_ENFORCEMENT_MODE="required",
+        )
+
+
+def test_require_tenant_principal_enforces_tenant_claim_when_required() -> None:
+    """require_tenant_principal denies tokens lacking tenant_id (403) when auth is enforced."""
+    from fastapi import Depends
+    from src.core.security import require_tenant_principal
+
+    class _NoTenantVerifier:
+        async def verify(self, request):  # type: ignore[no-untyped-def]
+            return AuthPrincipal(
+                subject="user-no-tenant",
+                auth_mechanism="oidc_jwt",
+                tenant_id=request.headers.get("X-Test-Tenant"),
+                is_authenticated=True,
+            )
+
+    app = create_app(
+        settings_override=Settings(AUTH_ENFORCEMENT_MODE="required"),
+        auth_verifier=_NoTenantVerifier(),
+    )
+    router = APIRouter()
+
+    @router.get("/__tenant_check")
+    def _tenant_route(principal: AuthPrincipal = Depends(require_tenant_principal)) -> dict[str, str]:
+        return {"tenant_id": str(principal.tenant_id)}
+
+    app.include_router(router)
+    with TestClient(app) as client:
+        assert client.get("/__tenant_check").status_code == 403
+        ok = client.get("/__tenant_check", headers={"X-Test-Tenant": "tenant_xyz"})
+        assert ok.status_code == 200
+        assert ok.json()["tenant_id"] == "tenant_xyz"
+
 
 def test_production_app_hides_docs_and_sets_security_headers() -> None:
     """Verify docs/openapi disabled in production, security headers present, and Cache-Control on /api/."""

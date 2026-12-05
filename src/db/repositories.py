@@ -85,9 +85,29 @@ class SqlAlchemyAuditLedgerRepository:
             outputs_json=dict(record.outputs_json),
             recorded_at_utc=record.recorded_at_utc,
         )
-        self._session.add(row)
-        self._session.flush()
-        return record
+        try:
+            with self._session.begin_nested():
+                self._session.add(row)
+                self._session.flush()
+            return record
+        except IntegrityError as exc:
+            if record.idempotency_key is not None:
+                existing = self._session.execute(
+                    select(CalculationAuditRunORM).where(
+                        CalculationAuditRunORM.tenant_id == record.tenant_id,
+                        CalculationAuditRunORM.engine_name == record.engine_name,
+                        CalculationAuditRunORM.idempotency_key == record.idempotency_key,
+                    )
+                ).scalar_one_or_none()
+                if existing is not None:
+                    if existing.input_digest_sha256 != record.input_digest_sha256:
+                        raise IdempotencyConflictError(
+                            f"Idempotency key {record.idempotency_key!r} reused with mismatched input digest."
+                        ) from exc
+                    return _to_audit_record(existing)
+            raise PersistenceValidationError(
+                "Audit record insertion violated uniqueness constraint."
+            ) from exc
 
     def get_run(self, *, tenant_id: str, audit_id: str) -> Optional[CalculationAuditRecord]:
         tid = require_non_empty_tenant_id(tenant_id)
@@ -189,8 +209,25 @@ class SqlAlchemyChurnStateRepository:
             subject_id=snapshot.subject_id,
             audit_id=snapshot.audit_id,
         )
-        self._session.add(row)
-        self._session.flush()
+        try:
+            with self._session.begin_nested():
+                self._session.add(row)
+                self._session.flush()
+        except IntegrityError:
+            existing = self._session.execute(
+                select(ChurnStateORM).where(
+                    ChurnStateORM.tenant_id == snapshot.tenant_id,
+                    ChurnStateORM.entity_id == snapshot.entity_id,
+                    ChurnStateORM.engine_name == snapshot.engine_name,
+                    ChurnStateORM.evaluated_on == snapshot.evaluated_on,
+                )
+            ).scalar_one()
+            existing.decision_score = snapshot.decision_score
+            existing.recommendation = snapshot.recommendation
+            existing.last_sell_on = snapshot.last_sell_on
+            existing.subject_id = snapshot.subject_id
+            existing.audit_id = snapshot.audit_id
+            self._session.flush()
 
 
 class SqlAlchemyInputSnapshotRepository:
@@ -213,9 +250,10 @@ class SqlAlchemyInputSnapshotRepository:
             normalized_payload_json=dict(snapshot.normalized_payload_json),
             created_at_utc=snapshot.created_at_utc,
         )
-        self._session.add(row)
         try:
-            self._session.flush()
+            with self._session.begin_nested():
+                self._session.add(row)
+                self._session.flush()
         except IntegrityError as exc:
             raise PersistenceValidationError(
                 "Duplicate immutable input snapshot version key."
@@ -338,6 +376,7 @@ class SqlAlchemyUnitOfWork:
 
     def __enter__(self) -> "SqlAlchemyUnitOfWork":
         self._session = self._session_factory()
+        self._session.begin()
         self.audit_ledger = SqlAlchemyAuditLedgerRepository(self._session)
         self.churn_states = SqlAlchemyChurnStateRepository(self._session)
         self.input_snapshots = SqlAlchemyInputSnapshotRepository(self._session)

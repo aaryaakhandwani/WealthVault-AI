@@ -275,3 +275,60 @@ def test_readiness_endpoint_reports_database_health_and_fails_closed_when_unavai
         assert r_bad.json()["status"] == "degraded"
         assert r_bad.json()["database"] == "unavailable"
     bad_engine.dispose()
+
+
+def test_savepoint_duplicate_snapshot_and_idempotency_keep_session_healthy(
+    tmp_path: Path,
+) -> None:
+    """Savepoints isolate IntegrityError so outer UoW commits subsequent valid writes cleanly."""
+    from src.db import Base
+
+    db_url = f"sqlite:///{(tmp_path / 'savepoint.db').as_posix()}"
+    engine = create_db_engine(db_url)
+    Base.metadata.create_all(engine)
+    session_factory = create_session_factory(engine)
+
+    with SqlAlchemyUnitOfWork(session_factory) as uow:
+        snap1 = InputSnapshotRecord(
+            tenant_id="tenant-sp",
+            entity_id="INFY",
+            source_domain="financial_statement",
+            period_end=date(2026, 3, 31),
+            available_as_of=date(2026, 4, 20),
+            statement_basis="CONSOLIDATED",
+            restatement_sequence=0,
+            payload_digest_sha256="1" * 64,
+            normalized_payload_json={"rev": 100.0},
+        )
+        uow.input_snapshots.save_snapshot(snap1)
+        with pytest.raises(PersistenceValidationError, match="Duplicate immutable input snapshot"):
+            uow.input_snapshots.save_snapshot(snap1)
+
+        # Outer session must still accept and commit new writes cleanly after caught savepoint rollback
+        snap2 = InputSnapshotRecord(
+            tenant_id="tenant-sp",
+            entity_id="INFY",
+            source_domain="financial_statement",
+            period_end=date(2026, 3, 31),
+            available_as_of=date(2026, 5, 10),
+            statement_basis="CONSOLIDATED",
+            restatement_sequence=1,
+            payload_digest_sha256="2" * 64,
+            normalized_payload_json={"rev": 105.0},
+        )
+        uow.input_snapshots.save_snapshot(snap2)
+        uow.commit()
+
+    with SqlAlchemyUnitOfWork(session_factory) as verify_uow:
+        resolved = verify_uow.input_snapshots.resolve_point_in_time(
+            tenant_id="tenant-sp",
+            entity_id="INFY",
+            source_domain="financial_statement",
+            period_end=date(2026, 3, 31),
+            statement_basis="CONSOLIDATED",
+            as_of_date=date(2026, 6, 30),
+        )
+        assert resolved is not None
+        assert resolved.restatement_sequence == 1
+
+    engine.dispose()
