@@ -1,5 +1,17 @@
 """WealthVault-AI Recommendations Engine: Gold Quantitative Decision Engine v1.0."""
 
+from src.recommendations.artifacts import (
+    GOLD_LSTM_EXPECTED_FEATURE_COUNT,
+    GOLD_LSTM_EXPECTED_FORECAST_HORIZON_DAYS,
+    GOLD_LSTM_EXPECTED_SEQUENCE_LENGTH,
+    ArtifactNotAvailableError,
+    ArtifactValidationError,
+    GoldForwardInferenceProvider,
+    GoldModelArtifactManifest,
+    GoldScalerArtifact,
+    compute_file_sha256,
+    verify_gold_artifact_bundle,
+)
 from src.recommendations.enums import (
     GoldRecommendationAction,
     MacdSignal,
@@ -25,14 +37,22 @@ from src.recommendations.schemas import (
 )
 
 __all__ = [
+    "ArtifactNotAvailableError",
+    "ArtifactValidationError",
+    "GOLD_LSTM_EXPECTED_FEATURE_COUNT",
+    "GOLD_LSTM_EXPECTED_FORECAST_HORIZON_DAYS",
+    "GOLD_LSTM_EXPECTED_SEQUENCE_LENGTH",
     "GoldBlockBreakdown",
     "GoldDecisionRequest",
     "GoldDecisionResponse",
+    "GoldForwardInferenceProvider",
     "GoldForwardInput",
     "GoldMacroInput",
+    "GoldModelArtifactManifest",
     "GoldModelQualityInput",
     "GoldRecommendationAction",
     "GoldRiskInput",
+    "GoldScalerArtifact",
     "GoldTechnicalInput",
     "GoldWeightConfig",
     "MacdSignal",
@@ -44,5 +64,7 @@ __all__ = [
     "RsiSignal",
     "SubScoreOutput",
     "TrendDirection",
+    "compute_file_sha256",
     "evaluate_gold_recommendation",
+    "verify_gold_artifact_bundle",
 ]
