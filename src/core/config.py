@@ -86,6 +86,11 @@ class Settings(BaseSettings):
             raise ValueError(
                 "CORS_ALLOW_CREDENTIALS=true cannot be combined with wildcard '*' in ALLOWED_ORIGINS."
             )
+        if not self.OIDC_TENANT_CLAIM.strip() or not self.OIDC_SCOPE_CLAIM.strip():
+            raise ValueError("OIDC_TENANT_CLAIM and OIDC_SCOPE_CLAIM must be non-empty.")
+        self.OIDC_TENANT_CLAIM = self.OIDC_TENANT_CLAIM.strip()
+        self.OIDC_SCOPE_CLAIM = self.OIDC_SCOPE_CLAIM.strip()
+
         if not self.OIDC_ALGORITHMS:
             raise ValueError("OIDC_ALGORITHMS cannot be empty.")
         invalid_algs = [a for a in self.OIDC_ALGORITHMS if a not in ALLOWED_OIDC_ASYMMETRIC_ALGS]
