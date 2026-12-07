@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
+from src.api.openapi import AUDITED_CALCULATION_RESPONSES
 from src.core.audit_runtime import execute_audited_endpoint
 from src.core.persistence import AuditRunStatus
 from src.financial.engine import analyze_company_financials
@@ -16,7 +17,7 @@ from src.financial.health_schemas import (
 )
 from src.financial.schemas import FinancialAnalysisRequest, FinancialAnalysisResponse
 
-router = APIRouter(prefix="/financial", tags=["financial"])
+router = APIRouter(prefix="/financial", tags=["Financial"], responses=AUDITED_CALCULATION_RESPONSES)
 
 
 @router.post(

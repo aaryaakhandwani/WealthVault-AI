@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict
 
+from src.api.openapi import AUDITED_CALCULATION_RESPONSES
 from src.core.audit_runtime import execute_audited_endpoint_async
 from src.core.persistence import AuditRunStatus
 from src.liquidation.engine import LiquidationPlan, SmartLiquidationEngine
@@ -29,7 +30,7 @@ from src.liquidation.scoring import (
 
 MAX_API_ASSETS = 10_000
 
-router = APIRouter(prefix="/liquidation", tags=["Smart Liquidation"])
+router = APIRouter(prefix="/liquidation", tags=["Smart Liquidation"], responses=AUDITED_CALCULATION_RESPONSES)
 
 _REGISTRY = create_phase2_policy_registry()
 _ENGINE = SmartLiquidationEngine(_REGISTRY)

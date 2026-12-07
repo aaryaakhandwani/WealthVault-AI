@@ -12,8 +12,18 @@ from typing import Any, Callable, Optional, Protocol, Sequence, runtime_checkabl
 
 import anyio
 import jwt
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Security
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import PyJWKClient, PyJWKClientConnectionError, PyJWTError
+
+_bearer_scheme = HTTPBearer(
+    auto_error=False,
+    scheme_name="BearerAuth",
+    description=(
+        "OIDC/JWKS RS256/ES256 Bearer JWT required when `AUTH_ENFORCEMENT_MODE='required'`. "
+        "Tenant-isolated endpoints require a non-empty tenant claim (default `tenant_id`)."
+    ),
+)
 
 ALLOWED_OIDC_ASYMMETRIC_ALGS: frozenset[str] = frozenset(
     {
@@ -207,7 +217,10 @@ class OidcJwtAuthVerifier:
         )
 
 
-async def get_current_principal(request: Request) -> AuthPrincipal:
+async def get_current_principal(
+    request: Request,
+    _bearer: Optional[HTTPAuthorizationCredentials] = Security(_bearer_scheme),
+) -> AuthPrincipal:
     """Resolve `AuthPrincipal` using app-configured verifier with fail-closed enforcement."""
     mode: str = getattr(request.app.state, "auth_enforcement_mode", "disabled")
     verifier: Optional[AuthVerifier] = getattr(request.app.state, "auth_verifier", None)

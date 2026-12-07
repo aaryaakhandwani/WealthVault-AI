@@ -9,6 +9,11 @@ import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import ConfigDict, Field, model_validator
 
+from src.api.openapi import (
+    AUDITED_CALCULATION_RESPONSES,
+    TENANT_READ_RESPONSES,
+    TENANT_WRITE_RESPONSES,
+)
 from src.core.audit_runtime import execute_audited_endpoint, resolve_runtime_tenant_id
 from src.core.persistence import AuditRunStatus, PortfolioSnapshotRecord
 from src.core.security import AuthPrincipal, require_tenant_principal
@@ -31,7 +36,7 @@ from src.portfolio.schemas import (
 )
 from src.portfolio.valuation import evaluate_portfolio
 
-router = APIRouter(prefix="/portfolio", tags=["Portfolio"])
+router = APIRouter(prefix="/portfolio", tags=["Portfolio"], responses=AUDITED_CALCULATION_RESPONSES)
 
 
 @router.post(
@@ -159,6 +164,21 @@ def generate_rebalance_proposal_endpoint(
 class PersistedPortfolioSnapshotCreate(_StrictModel):
     """Payload to record a chronological tenant-isolated portfolio valuation snapshot."""
 
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "example": {
+                "portfolio_id": "PORT_MAIN",
+                "snapshot_date": "2026-05-01",
+                "total_value_inr": 1000000.0,
+                "net_external_flow_inr": 25000.0,
+                "target_weights_json": {"EQ_NIFTY": 0.60, "CASH_INR": 0.40},
+                "turnover": 0.05,
+                "audit_id": None,
+            }
+        },
+    )
+
     portfolio_id: str = Field(..., min_length=1, max_length=64)
     snapshot_date: date
     total_value_inr: FiniteFloat = Field(..., ge=0.0)
@@ -196,6 +216,7 @@ class PersistedPortfolioSnapshotResponse(_StrictModel):
     "/snapshots",
     response_model=PersistedPortfolioSnapshotResponse,
     status_code=status.HTTP_201_CREATED,
+    responses=TENANT_WRITE_RESPONSES,
     summary="Persist a chronological tenant-isolated portfolio snapshot",
 )
 async def create_portfolio_snapshot(
@@ -241,6 +262,7 @@ async def create_portfolio_snapshot(
 @router.get(
     "/{portfolio_id}/snapshots",
     response_model=list[PersistedPortfolioSnapshotResponse],
+    responses=TENANT_READ_RESPONSES,
     summary="List chronological portfolio snapshots strictly within caller tenant",
 )
 async def list_portfolio_snapshots(

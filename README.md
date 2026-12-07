@@ -107,11 +107,13 @@ pytest -v
 
 ---
 
-## Roadmap & Owner Prerequisites
+## Roadmap, Operations & Frontend Handoff
 
-See [`docs/architecture/decision-and-prerequisite-register.md`](docs/architecture/decision-and-prerequisite-register.md) for the complete status and decision matrix:
+* **Frontend Team Handoff (API-Only Boundary, Endpoints, CORS, Headers, Auth, Sample Payloads):** [`docs/architecture/frontend-integration-handoff.md`](docs/architecture/frontend-integration-handoff.md)
+* **Deployment Preflight & Operations Runbook:** [`docs/architecture/deployment-and-operations-runbook.md`](docs/architecture/deployment-and-operations-runbook.md)
+* **Owner Prerequisite & Decision Register (`PRQ-01`–`PRQ-07`):** [`docs/architecture/decision-and-prerequisite-register.md`](docs/architecture/decision-and-prerequisite-register.md)
 
-* **Completed Compute & Platform Foundations:** Risk/Regime, Finance Statement V1, Equity Scoring & Health Benchmarking, Smart Liquidation, Portfolio Construction + 12-Layer Mutual Funds + `PROPOSAL_ONLY` Rebalance, Gold Decision Engine v1.0, OIDC/JWKS auth verifier, Tenant-isolated PostgreSQL/SQLAlchemy/Alembic persistence, and Bounded CSV/PIT ingestion adapters.
+* **Completed Compute & Platform Foundations:** Risk/Regime, Finance Statement V1, Equity Scoring & Health Benchmarking, Smart Liquidation, Portfolio Construction + 12-Layer Mutual Funds + `PROPOSAL_ONLY` Rebalance, Gold Decision Engine v1.0, OIDC/JWKS auth verifier, Tenant-isolated PostgreSQL/SQLAlchemy/Alembic persistence, Deployment Preflight CLI, and Bounded CSV/PIT ingestion adapters.
 * **Gated on Owner Infrastructure / Artifacts / Sign-Off:**
   * Production IdP & database provisioning (`PRQ-01`, `PRQ-02`)
   * Live market-data & filing vendor feeds/credentials (`PRQ-03`)

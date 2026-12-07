@@ -10,6 +10,7 @@ import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from src.api.openapi import TENANT_READ_RESPONSES, TENANT_WRITE_RESPONSES
 from src.core.audit_runtime import resolve_runtime_tenant_id
 from src.core.persistence import (
     ChurnStateSnapshot,
@@ -46,6 +47,7 @@ class AuditRunResponse(BaseModel):
 @router.get(
     "/runs/{audit_id}",
     response_model=AuditRunResponse,
+    responses=TENANT_READ_RESPONSES,
     summary="Fetch one calculation audit run strictly within caller tenant",
 )
 async def get_audit_run(
@@ -86,6 +88,7 @@ async def get_audit_run(
 @router.get(
     "/runs",
     response_model=list[AuditRunResponse],
+    responses=TENANT_READ_RESPONSES,
     summary="List calculation audit runs matching input SHA-256 digest within caller tenant",
 )
 async def list_audit_runs(
@@ -129,7 +132,20 @@ async def list_audit_runs(
 class InputSnapshotCreateRequest(BaseModel):
     """Immutable versioned point-in-time input snapshot payload."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "example": {
+                "entity_id": "TCS",
+                "source_domain": "FINANCIAL_STATEMENT",
+                "period_end": "2026-03-31",
+                "available_as_of": "2026-04-15",
+                "statement_basis": "CONSOLIDATED",
+                "restatement_sequence": 0,
+                "normalized_payload_json": {"revenue_crore": 250000.0},
+            }
+        },
+    )
 
     entity_id: str = Field(..., min_length=1, max_length=64)
     source_domain: str = Field(..., min_length=1, max_length=64)
@@ -175,6 +191,7 @@ class InputSnapshotResponse(BaseModel):
     "/input-snapshots",
     response_model=InputSnapshotResponse,
     status_code=status.HTTP_201_CREATED,
+    responses=TENANT_WRITE_RESPONSES,
     summary="Persist an immutable tenant-scoped point-in-time input snapshot",
 )
 async def create_input_snapshot(
@@ -228,6 +245,7 @@ async def create_input_snapshot(
 @router.get(
     "/input-snapshots/resolve",
     response_model=InputSnapshotResponse,
+    responses=TENANT_READ_RESPONSES,
     summary="Resolve latest non-leaking restatement strictly within caller tenant",
 )
 async def resolve_input_snapshot(
@@ -280,7 +298,21 @@ async def resolve_input_snapshot(
 class ChurnStateCreateRequest(BaseModel):
     """Point-in-time churn state persistence request."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "example": {
+                "entity_id": "GLD",
+                "engine_name": "gold_decision",
+                "decision_score": 0.78,
+                "recommendation": "BUY",
+                "evaluated_on": "2026-05-01",
+                "last_sell_on": None,
+                "subject_id": "GLD",
+                "audit_id": None,
+            }
+        },
+    )
 
     entity_id: str = Field(..., min_length=1, max_length=64)
     engine_name: str = Field(..., min_length=1, max_length=64)
@@ -325,6 +357,7 @@ class ChurnStateResponse(BaseModel):
     "/churn-states",
     response_model=ChurnStateResponse,
     status_code=status.HTTP_201_CREATED,
+    responses=TENANT_WRITE_RESPONSES,
     summary="Save a tenant-scoped point-in-time churn state snapshot",
 )
 async def save_churn_state(
@@ -371,6 +404,7 @@ async def save_churn_state(
 @router.get(
     "/churn-states/latest",
     response_model=ChurnStateResponse,
+    responses=TENANT_READ_RESPONSES,
     summary="Fetch latest point-in-time churn state strictly within caller tenant",
 )
 async def get_latest_churn_state(
