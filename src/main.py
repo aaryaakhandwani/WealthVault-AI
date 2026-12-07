@@ -8,6 +8,7 @@ from typing import AsyncIterator, Optional
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from opentelemetry import trace
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from src.api.openapi import OPENAPI_TAGS, install_openapi_customizations
@@ -167,15 +168,32 @@ def create_app(
         request._receive = bounded_receive
 
         try:
-            response = await call_next(request)
-        except _BodyTooLargeError:
-            response = JSONResponse(
-                status_code=413,
-                content={
-                    "detail": f"Request payload exceeds {max_bytes} byte limit.",
-                    "request_id": request_id,
-                },
-            )
+            with trace.get_tracer("wealthvault.api").start_as_current_span(
+                f"HTTP {request.method}"
+            ) as span:
+                span.set_attribute("http.method", request.method)
+                span.set_attribute("http.target", request.url.path)
+                span.set_attribute("wealthvault.request_id", request_id)
+                try:
+                    response = await call_next(request)
+                except _BodyTooLargeError:
+                    response = JSONResponse(
+                        status_code=413,
+                        content={
+                            "detail": f"Request payload exceeds {max_bytes} byte limit.",
+                            "request_id": request_id,
+                        },
+                    )
+                span.set_attribute("http.status_code", response.status_code)
+                principal = getattr(request.state, "principal", None)
+                tenant_id = getattr(principal, "tenant_id", None) if principal is not None else None
+                if tenant_id:
+                    span.set_attribute("wealthvault.tenant_id", str(tenant_id))
+                audit_id = response.headers.get("X-Audit-ID")
+                if audit_id:
+                    span.set_attribute("wealthvault.audit_id", audit_id)
+        except Exception:
+            raise
 
         response.headers["X-Request-ID"] = request_id
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -186,20 +204,24 @@ def create_app(
             response.headers["Cache-Control"] = "no-store"
 
         duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
+        principal = getattr(request.state, "principal", None)
+        tenant_id = getattr(principal, "tenant_id", None) if principal is not None else None
         logger.info(
-            "http_request method=%s path=%s status=%s duration_ms=%s request_id=%s",
+            "http_request method=%s path=%s status=%s duration_ms=%s request_id=%s tenant_id=%s audit_id=%s",
             request.method,
             request.url.path,
             response.status_code,
             duration_ms,
             request_id,
+            tenant_id or "-",
+            response.headers.get("X-Audit-ID", "-"),
         )
         return response
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
         request_id = getattr(request.state, "request_id", str(uuid.uuid4()))
-        logger.error(
+        logger.exception(
             "unhandled_exception type=%s path=%s request_id=%s",
             type(exc).__name__,
             request.url.path,

@@ -44,6 +44,15 @@ def require_non_empty_tenant_id(tenant_id: Any) -> str:
     return tenant_id.strip()
 
 
+def validate_pagination_bounds(limit: Optional[int], offset: int) -> tuple[Optional[int], int]:
+    """Validate optional bounded pagination parameters."""
+    if offset < 0:
+        raise PersistenceValidationError("offset must be non-negative.")
+    if limit is not None and limit <= 0:
+        raise PersistenceValidationError("limit must be a positive integer.")
+    return limit, offset
+
+
 def _canonicalize_for_json(value: Any) -> Any:
     if isinstance(value, BaseModel):
         return _canonicalize_for_json(value.model_dump(mode="json"))
@@ -175,6 +184,8 @@ class AuditLedgerRepository(Protocol):
         *,
         tenant_id: str,
         digest: str,
+        limit: Optional[int] = None,
+        offset: int = 0,
     ) -> list[CalculationAuditRecord]:
         """List audit records owned by `tenant_id` matching an exact SHA-256 input digest."""
         ...
@@ -235,6 +246,8 @@ class PortfolioSnapshotRepository(Protocol):
         *,
         tenant_id: str,
         portfolio_id: str,
+        limit: Optional[int] = None,
+        offset: int = 0,
     ) -> list[PortfolioSnapshotRecord]:
         """Return chronological portfolio snapshots strictly for `(tenant_id, portfolio_id)`."""
         ...
@@ -300,13 +313,24 @@ class InMemoryAuditLedgerRepository:
         *,
         tenant_id: str,
         digest: str,
+        limit: Optional[int] = None,
+        offset: int = 0,
     ) -> list[CalculationAuditRecord]:
         tid = require_non_empty_tenant_id(tenant_id)
-        return [
-            r
-            for r in (self._store + self._staged)
-            if r.tenant_id == tid and r.input_digest_sha256 == digest
-        ]
+        checked_limit, checked_offset = validate_pagination_bounds(limit, offset)
+        matches = sorted(
+            [
+                r
+                for r in (self._store + self._staged)
+                if r.tenant_id == tid and r.input_digest_sha256 == digest
+            ],
+            key=lambda r: (r.recorded_at_utc, r.audit_id),
+        )
+        if checked_offset:
+            matches = matches[checked_offset:]
+        if checked_limit is not None:
+            matches = matches[:checked_limit]
+        return matches
 
     def _commit(self) -> None:
         self._store.extend(self._staged)
@@ -432,14 +456,24 @@ class InMemoryPortfolioSnapshotRepository:
         *,
         tenant_id: str,
         portfolio_id: str,
+        limit: Optional[int] = None,
+        offset: int = 0,
     ) -> list[PortfolioSnapshotRecord]:
         tid = require_non_empty_tenant_id(tenant_id)
-        matches = [
-            s
-            for s in (self._store + self._staged)
-            if s.tenant_id == tid and s.portfolio_id == portfolio_id
-        ]
-        return sorted(matches, key=lambda s: s.snapshot_date)
+        checked_limit, checked_offset = validate_pagination_bounds(limit, offset)
+        matches = sorted(
+            [
+                s
+                for s in (self._store + self._staged)
+                if s.tenant_id == tid and s.portfolio_id == portfolio_id
+            ],
+            key=lambda s: (s.snapshot_date, s.portfolio_snapshot_id),
+        )
+        if checked_offset:
+            matches = matches[checked_offset:]
+        if checked_limit is not None:
+            matches = matches[:checked_limit]
+        return matches
 
     def _commit(self) -> None:
         self._store.extend(self._staged)
