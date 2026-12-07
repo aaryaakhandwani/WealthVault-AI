@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
+from src.api.openapi import AUDITED_CALCULATION_RESPONSES
 from src.core.audit_runtime import execute_audited_endpoint
 from src.core.persistence import AuditRunStatus
 from src.financial.enums import ValidityStatus
@@ -9,7 +10,7 @@ from src.recommendations.exceptions import RecommendationError
 from src.recommendations.gold import evaluate_gold_recommendation
 from src.recommendations.schemas import GoldDecisionRequest, GoldDecisionResponse
 
-router = APIRouter(prefix="/recommendations", tags=["Recommendations"])
+router = APIRouter(prefix="/recommendations", tags=["Recommendations"], responses=AUDITED_CALCULATION_RESPONSES)
 
 
 @router.post(

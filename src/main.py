@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from src.api.openapi import OPENAPI_TAGS, install_openapi_customizations
 from src.api.v1.endpoints.health import router as health_router
 from src.api.v1.router import api_router
 from src.core.config import Settings, get_settings
@@ -83,6 +84,7 @@ def create_app(
         title=settings.PROJECT_NAME,
         version=settings.VERSION,
         debug=settings.DEBUG,
+        openapi_tags=OPENAPI_TAGS,
         docs_url="/docs" if expose_docs else None,
         redoc_url="/redoc" if expose_docs else None,
         openapi_url="/openapi.json" if expose_docs else None,
@@ -113,7 +115,8 @@ def create_app(
             allow_origins=list(settings.ALLOWED_ORIGINS),
             allow_credentials=allow_credentials,
             allow_methods=["GET", "POST", "OPTIONS"],
-            allow_headers=["Content-Type", "Authorization", "X-Request-ID"],
+            allow_headers=["Content-Type", "Authorization", "X-Request-ID", "Idempotency-Key"],
+            expose_headers=["X-Request-ID", "X-Audit-ID"],
         )
 
     @app.middleware("http")
@@ -224,6 +227,7 @@ def create_app(
         dependencies=[Depends(get_current_principal)],
     )
 
+    install_openapi_customizations(app, api_v1_prefix=settings.API_V1_STR)
     return app
 
 

@@ -51,6 +51,10 @@ async def get_health(settings: Settings = Depends(get_settings)) -> HealthRespon
 @router.get(
     "/ready",
     response_model=ReadinessResponse,
+    responses={
+        200: {"model": ReadinessResponse, "description": "Service and optional database ready."},
+        503: {"model": ReadinessResponse, "description": "Configured database probe unavailable (degraded)."},
+    },
     summary="Service Readiness Check",
     description="Confirms application routers and optional configured DB are ready to serve requests.",
     tags=["System"],

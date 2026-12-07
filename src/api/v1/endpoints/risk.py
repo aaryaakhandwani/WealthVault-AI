@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
+from src.api.openapi import AUDITED_CALCULATION_RESPONSES
 from src.core.audit_runtime import execute_audited_endpoint
 from src.core.persistence import AuditRunStatus
 from src.risk.exceptions import RiskError
@@ -21,7 +22,7 @@ from src.risk.schemas import (
     evaluate_risk_stress,
 )
 
-router = APIRouter(prefix="/risk", tags=["Risk"])
+router = APIRouter(prefix="/risk", tags=["Risk"], responses=AUDITED_CALCULATION_RESPONSES)
 
 
 @router.post(
