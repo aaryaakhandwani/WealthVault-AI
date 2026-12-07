@@ -18,6 +18,7 @@ from src.core.persistence import (
     PersistenceValidationError,
     PortfolioSnapshotRecord,
     require_non_empty_tenant_id,
+    validate_pagination_bounds,
 )
 from src.db.models import (
     CalculationAuditRunORM,
@@ -124,20 +125,23 @@ class SqlAlchemyAuditLedgerRepository:
         *,
         tenant_id: str,
         digest: str,
+        limit: Optional[int] = None,
+        offset: int = 0,
     ) -> list[CalculationAuditRecord]:
         tid = require_non_empty_tenant_id(tenant_id)
-        rows = (
-            self._session.execute(
-                select(CalculationAuditRunORM)
-                .where(
-                    CalculationAuditRunORM.tenant_id == tid,
-                    CalculationAuditRunORM.input_digest_sha256 == digest,
-                )
-                .order_by(CalculationAuditRunORM.recorded_at_utc)
+        checked_limit, checked_offset = validate_pagination_bounds(limit, offset)
+        stmt = (
+            select(CalculationAuditRunORM)
+            .where(
+                CalculationAuditRunORM.tenant_id == tid,
+                CalculationAuditRunORM.input_digest_sha256 == digest,
             )
-            .scalars()
-            .all()
+            .order_by(CalculationAuditRunORM.recorded_at_utc, CalculationAuditRunORM.audit_id)
+            .offset(checked_offset)
         )
+        if checked_limit is not None:
+            stmt = stmt.limit(checked_limit)
+        rows = self._session.execute(stmt).scalars().all()
         return [_to_audit_record(r) for r in rows]
 
 
@@ -324,28 +328,37 @@ class SqlAlchemyPortfolioSnapshotRepository:
             turnover=snapshot.turnover,
             audit_id=snapshot.audit_id,
         )
-        self._session.add(row)
-        self._session.flush()
+        try:
+            with self._session.begin_nested():
+                self._session.add(row)
+                self._session.flush()
+        except IntegrityError as exc:
+            raise PersistenceValidationError(
+                "Portfolio snapshot violated persistence uniqueness or value constraint."
+            ) from exc
 
     def list_portfolio_snapshots(
         self,
         *,
         tenant_id: str,
         portfolio_id: str,
+        limit: Optional[int] = None,
+        offset: int = 0,
     ) -> list[PortfolioSnapshotRecord]:
         tid = require_non_empty_tenant_id(tenant_id)
-        rows = (
-            self._session.execute(
-                select(PortfolioSnapshotORM)
-                .where(
-                    PortfolioSnapshotORM.tenant_id == tid,
-                    PortfolioSnapshotORM.portfolio_id == portfolio_id,
-                )
-                .order_by(PortfolioSnapshotORM.snapshot_date)
+        checked_limit, checked_offset = validate_pagination_bounds(limit, offset)
+        stmt = (
+            select(PortfolioSnapshotORM)
+            .where(
+                PortfolioSnapshotORM.tenant_id == tid,
+                PortfolioSnapshotORM.portfolio_id == portfolio_id,
             )
-            .scalars()
-            .all()
+            .order_by(PortfolioSnapshotORM.snapshot_date, PortfolioSnapshotORM.portfolio_snapshot_id)
+            .offset(checked_offset)
         )
+        if checked_limit is not None:
+            stmt = stmt.limit(checked_limit)
+        rows = self._session.execute(stmt).scalars().all()
         return [
             PortfolioSnapshotRecord(
                 portfolio_snapshot_id=r.portfolio_snapshot_id,

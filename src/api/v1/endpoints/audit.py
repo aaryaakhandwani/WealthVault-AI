@@ -6,20 +6,17 @@ import math
 from datetime import date, datetime
 from typing import Any, Optional
 
-import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.api.openapi import TENANT_READ_RESPONSES, TENANT_WRITE_RESPONSES
-from src.core.audit_runtime import resolve_runtime_tenant_id
+from src.core.audit_runtime import run_tenant_db_operation
 from src.core.persistence import (
     ChurnStateSnapshot,
     InputSnapshotRecord,
-    PersistenceValidationError,
     compute_canonical_payload_digest,
 )
 from src.core.security import AuthPrincipal, require_tenant_principal
-from src.db import SqlAlchemyUnitOfWork
 
 router = APIRouter(prefix="/audit", tags=["Audit"])
 
@@ -56,16 +53,14 @@ async def get_audit_run(
     _principal: AuthPrincipal = Depends(require_tenant_principal),
 ) -> AuditRunResponse:
     """Return one audit record owned by the caller's tenant, or 404 if absent/cross-tenant."""
-    session_factory = getattr(request.app.state, "db_session_factory", None)
-    if session_factory is None:
-        raise HTTPException(status_code=503, detail="Audit ledger database is not configured.")
-    tenant_id = resolve_runtime_tenant_id(request)
-
-    def _fetch():  # type: ignore[no-untyped-def]
-        with SqlAlchemyUnitOfWork(session_factory) as uow:
-            return uow.audit_ledger.get_run(tenant_id=tenant_id, audit_id=audit_id)
-
-    rec = await anyio.to_thread.run_sync(_fetch)
+    rec = await run_tenant_db_operation(
+        request,
+        operation_name="get_audit_run",
+        unavailable_detail="Audit ledger database is not configured or unavailable.",
+        work=lambda uow, tenant_id: uow.audit_ledger.get_run(
+            tenant_id=tenant_id, audit_id=audit_id
+        ),
+    )
     if rec is None:
         raise HTTPException(status_code=404, detail="Audit run not found.")
     return AuditRunResponse(
@@ -93,22 +88,24 @@ async def get_audit_run(
 )
 async def list_audit_runs(
     request: Request,
-    input_digest_sha256: str = Query(..., min_length=64, max_length=64),
+    input_digest_sha256: str = Query(..., min_length=64, max_length=64, pattern="^[0-9a-fA-F]{64}$"),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0, le=100_000),
     _principal: AuthPrincipal = Depends(require_tenant_principal),
 ) -> list[AuditRunResponse]:
     """List tenant-scoped audit records matching canonical SHA-256 payload digest."""
-    session_factory = getattr(request.app.state, "db_session_factory", None)
-    if session_factory is None:
-        raise HTTPException(status_code=503, detail="Audit ledger database is not configured.")
-    tenant_id = resolve_runtime_tenant_id(request)
-
-    def _list():  # type: ignore[no-untyped-def]
-        with SqlAlchemyUnitOfWork(session_factory) as uow:
-            return uow.audit_ledger.list_runs_by_input_digest(
-                tenant_id=tenant_id, digest=input_digest_sha256
-            )
-
-    rows = await anyio.to_thread.run_sync(_list)
+    normalized_digest = input_digest_sha256.lower()
+    rows = await run_tenant_db_operation(
+        request,
+        operation_name="list_audit_runs",
+        unavailable_detail="Audit ledger database is not configured or unavailable.",
+        work=lambda uow, tenant_id: uow.audit_ledger.list_runs_by_input_digest(
+            tenant_id=tenant_id,
+            digest=normalized_digest,
+            limit=limit,
+            offset=offset,
+        ),
+    )
     return [
         AuditRunResponse(
             audit_id=r.audit_id,
@@ -200,32 +197,30 @@ async def create_input_snapshot(
     _principal: AuthPrincipal = Depends(require_tenant_principal),
 ) -> InputSnapshotResponse:
     """Persist a versioned PIT input snapshot scoped to the caller's tenant."""
-    session_factory = getattr(request.app.state, "db_session_factory", None)
-    if session_factory is None:
-        raise HTTPException(status_code=503, detail="Audit ledger database is not configured.")
-    tenant_id = resolve_runtime_tenant_id(request)
     digest = compute_canonical_payload_digest(payload.normalized_payload_json)
-    record = InputSnapshotRecord(
-        tenant_id=tenant_id,
-        entity_id=payload.entity_id,
-        source_domain=payload.source_domain,
-        period_end=payload.period_end,
-        available_as_of=payload.available_as_of,
-        statement_basis=payload.statement_basis,
-        restatement_sequence=payload.restatement_sequence,
-        payload_digest_sha256=digest,
-        normalized_payload_json=dict(payload.normalized_payload_json),
+
+    def _save(uow, tenant_id: str) -> InputSnapshotRecord:  # type: ignore[no-untyped-def]
+        rec = InputSnapshotRecord(
+            tenant_id=tenant_id,
+            entity_id=payload.entity_id,
+            source_domain=payload.source_domain,
+            period_end=payload.period_end,
+            available_as_of=payload.available_as_of,
+            statement_basis=payload.statement_basis,
+            restatement_sequence=payload.restatement_sequence,
+            payload_digest_sha256=digest,
+            normalized_payload_json=dict(payload.normalized_payload_json),
+        )
+        uow.input_snapshots.save_snapshot(rec)
+        uow.commit()
+        return rec
+
+    record = await run_tenant_db_operation(
+        request,
+        operation_name="create_input_snapshot",
+        unavailable_detail="Audit ledger database is not configured or unavailable.",
+        work=_save,
     )
-
-    def _save() -> None:
-        with SqlAlchemyUnitOfWork(session_factory) as uow:
-            uow.input_snapshots.save_snapshot(record)
-            uow.commit()
-
-    try:
-        await anyio.to_thread.run_sync(_save)
-    except PersistenceValidationError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     return InputSnapshotResponse(
         snapshot_id=record.snapshot_id,
@@ -258,23 +253,19 @@ async def resolve_input_snapshot(
     _principal: AuthPrincipal = Depends(require_tenant_principal),
 ) -> InputSnapshotResponse:
     """Resolve latest restatement with `available_as_of <= as_of_date` inside caller tenant."""
-    session_factory = getattr(request.app.state, "db_session_factory", None)
-    if session_factory is None:
-        raise HTTPException(status_code=503, detail="Audit ledger database is not configured.")
-    tenant_id = resolve_runtime_tenant_id(request)
-
-    def _resolve():  # type: ignore[no-untyped-def]
-        with SqlAlchemyUnitOfWork(session_factory) as uow:
-            return uow.input_snapshots.resolve_point_in_time(
-                tenant_id=tenant_id,
-                entity_id=entity_id.strip(),
-                source_domain=source_domain.strip(),
-                period_end=period_end,
-                statement_basis=statement_basis.strip(),
-                as_of_date=as_of_date,
-            )
-
-    rec = await anyio.to_thread.run_sync(_resolve)
+    rec = await run_tenant_db_operation(
+        request,
+        operation_name="resolve_input_snapshot",
+        unavailable_detail="Audit ledger database is not configured or unavailable.",
+        work=lambda uow, tenant_id: uow.input_snapshots.resolve_point_in_time(
+            tenant_id=tenant_id,
+            entity_id=entity_id.strip(),
+            source_domain=source_domain.strip(),
+            period_end=period_end,
+            statement_basis=statement_basis.strip(),
+            as_of_date=as_of_date,
+        ),
+    )
     if rec is None:
         raise HTTPException(
             status_code=404,
@@ -366,28 +357,29 @@ async def save_churn_state(
     _principal: AuthPrincipal = Depends(require_tenant_principal),
 ) -> ChurnStateResponse:
     """Persist or update churn control state for `(tenant_id, entity_id, engine_name, evaluated_on)`."""
-    session_factory = getattr(request.app.state, "db_session_factory", None)
-    if session_factory is None:
-        raise HTTPException(status_code=503, detail="Audit ledger database is not configured.")
-    tenant_id = resolve_runtime_tenant_id(request)
-    snap = ChurnStateSnapshot(
-        tenant_id=tenant_id,
-        entity_id=payload.entity_id,
-        engine_name=payload.engine_name,
-        decision_score=float(payload.decision_score),
-        recommendation=payload.recommendation,
-        evaluated_on=payload.evaluated_on,
-        last_sell_on=payload.last_sell_on,
-        subject_id=payload.subject_id,
-        audit_id=payload.audit_id,
+
+    def _save(uow, tenant_id: str) -> ChurnStateSnapshot:  # type: ignore[no-untyped-def]
+        item = ChurnStateSnapshot(
+            tenant_id=tenant_id,
+            entity_id=payload.entity_id,
+            engine_name=payload.engine_name,
+            decision_score=float(payload.decision_score),
+            recommendation=payload.recommendation,
+            evaluated_on=payload.evaluated_on,
+            last_sell_on=payload.last_sell_on,
+            subject_id=payload.subject_id,
+            audit_id=payload.audit_id,
+        )
+        uow.churn_states.save_state(item)
+        uow.commit()
+        return item
+
+    snap = await run_tenant_db_operation(
+        request,
+        operation_name="save_churn_state",
+        unavailable_detail="Audit ledger database is not configured or unavailable.",
+        work=_save,
     )
-
-    def _save() -> None:
-        with SqlAlchemyUnitOfWork(session_factory) as uow:
-            uow.churn_states.save_state(snap)
-            uow.commit()
-
-    await anyio.to_thread.run_sync(_save)
     return ChurnStateResponse(
         tenant_id=snap.tenant_id,
         entity_id=snap.entity_id,
@@ -415,21 +407,17 @@ async def get_latest_churn_state(
     _principal: AuthPrincipal = Depends(require_tenant_principal),
 ) -> ChurnStateResponse:
     """Fetch latest churn state with `evaluated_on <= as_of_date` inside caller tenant."""
-    session_factory = getattr(request.app.state, "db_session_factory", None)
-    if session_factory is None:
-        raise HTTPException(status_code=503, detail="Audit ledger database is not configured.")
-    tenant_id = resolve_runtime_tenant_id(request)
-
-    def _fetch():  # type: ignore[no-untyped-def]
-        with SqlAlchemyUnitOfWork(session_factory) as uow:
-            return uow.churn_states.get_latest_state(
-                tenant_id=tenant_id,
-                entity_id=entity_id.strip(),
-                engine_name=engine_name.strip(),
-                as_of_date=as_of_date,
-            )
-
-    snap = await anyio.to_thread.run_sync(_fetch)
+    snap = await run_tenant_db_operation(
+        request,
+        operation_name="get_latest_churn_state",
+        unavailable_detail="Audit ledger database is not configured or unavailable.",
+        work=lambda uow, tenant_id: uow.churn_states.get_latest_state(
+            tenant_id=tenant_id,
+            entity_id=entity_id.strip(),
+            engine_name=engine_name.strip(),
+            as_of_date=as_of_date,
+        ),
+    )
     if snap is None:
         raise HTTPException(status_code=404, detail="No churn state snapshot found.")
     return ChurnStateResponse(

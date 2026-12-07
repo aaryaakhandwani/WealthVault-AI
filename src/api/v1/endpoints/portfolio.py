@@ -5,8 +5,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Optional
 
-import anyio
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import ConfigDict, Field, model_validator
 
 from src.api.openapi import (
@@ -14,10 +13,9 @@ from src.api.openapi import (
     TENANT_READ_RESPONSES,
     TENANT_WRITE_RESPONSES,
 )
-from src.core.audit_runtime import execute_audited_endpoint, resolve_runtime_tenant_id
+from src.core.audit_runtime import execute_audited_endpoint, run_tenant_db_operation
 from src.core.persistence import AuditRunStatus, PortfolioSnapshotRecord
 from src.core.security import AuthPrincipal, require_tenant_principal
-from src.db import SqlAlchemyUnitOfWork
 from src.financial.enums import ValidityStatus
 from src.portfolio.exceptions import PortfolioError
 from src.portfolio.mf_schemas import MutualFundEvaluationRequest, MutualFundEvaluationResponse
@@ -225,27 +223,28 @@ async def create_portfolio_snapshot(
     _principal: AuthPrincipal = Depends(require_tenant_principal),
 ) -> PersistedPortfolioSnapshotResponse:
     """Save a valuation/target snapshot strictly scoped to caller's tenant."""
-    session_factory = getattr(request.app.state, "db_session_factory", None)
-    if session_factory is None:
-        raise HTTPException(status_code=503, detail="Database is not configured.")
-    tenant_id = resolve_runtime_tenant_id(request)
-    rec = PortfolioSnapshotRecord(
-        tenant_id=tenant_id,
-        portfolio_id=payload.portfolio_id,
-        snapshot_date=payload.snapshot_date,
-        total_value_inr=float(payload.total_value_inr),
-        net_external_flow_inr=payload.net_external_flow_inr,
-        target_weights_json=dict(payload.target_weights_json),
-        turnover=payload.turnover,
-        audit_id=payload.audit_id,
+
+    def _save(uow, tenant_id: str) -> PortfolioSnapshotRecord:  # type: ignore[no-untyped-def]
+        item = PortfolioSnapshotRecord(
+            tenant_id=tenant_id,
+            portfolio_id=payload.portfolio_id,
+            snapshot_date=payload.snapshot_date,
+            total_value_inr=float(payload.total_value_inr),
+            net_external_flow_inr=payload.net_external_flow_inr,
+            target_weights_json=dict(payload.target_weights_json),
+            turnover=payload.turnover,
+            audit_id=payload.audit_id,
+        )
+        uow.portfolio_snapshots.save_portfolio_snapshot(item)
+        uow.commit()
+        return item
+
+    rec = await run_tenant_db_operation(
+        request,
+        operation_name="create_portfolio_snapshot",
+        unavailable_detail="Database is not configured or unavailable.",
+        work=_save,
     )
-
-    def _save() -> None:
-        with SqlAlchemyUnitOfWork(session_factory) as uow:
-            uow.portfolio_snapshots.save_portfolio_snapshot(rec)
-            uow.commit()
-
-    await anyio.to_thread.run_sync(_save)
     return PersistedPortfolioSnapshotResponse(
         portfolio_snapshot_id=rec.portfolio_snapshot_id,
         tenant_id=rec.tenant_id,
@@ -268,21 +267,22 @@ async def create_portfolio_snapshot(
 async def list_portfolio_snapshots(
     portfolio_id: str,
     request: Request,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0, le=100_000),
     _principal: AuthPrincipal = Depends(require_tenant_principal),
 ) -> list[PersistedPortfolioSnapshotResponse]:
     """List chronological portfolio snapshots strictly for `(tenant_id, portfolio_id)`."""
-    session_factory = getattr(request.app.state, "db_session_factory", None)
-    if session_factory is None:
-        raise HTTPException(status_code=503, detail="Database is not configured.")
-    tenant_id = resolve_runtime_tenant_id(request)
-
-    def _list():  # type: ignore[no-untyped-def]
-        with SqlAlchemyUnitOfWork(session_factory) as uow:
-            return uow.portfolio_snapshots.list_portfolio_snapshots(
-                tenant_id=tenant_id, portfolio_id=portfolio_id.strip()
-            )
-
-    rows = await anyio.to_thread.run_sync(_list)
+    rows = await run_tenant_db_operation(
+        request,
+        operation_name="list_portfolio_snapshots",
+        unavailable_detail="Database is not configured or unavailable.",
+        work=lambda uow, tenant_id: uow.portfolio_snapshots.list_portfolio_snapshots(
+            tenant_id=tenant_id,
+            portfolio_id=portfolio_id.strip(),
+            limit=limit,
+            offset=offset,
+        ),
+    )
     return [
         PersistedPortfolioSnapshotResponse(
             portfolio_snapshot_id=r.portfolio_snapshot_id,
