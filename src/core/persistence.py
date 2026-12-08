@@ -38,10 +38,15 @@ class AuditRunStatus(str, Enum):
 
 
 def require_non_empty_tenant_id(tenant_id: Any) -> str:
-    """Enforce mandatory non-empty `tenant_id` across all tenant-scoped operations."""
+    """Enforce mandatory non-empty `tenant_id` (<= 64 chars, no control chars) across tenant operations."""
     if not isinstance(tenant_id, str) or not tenant_id.strip():
         raise PersistenceValidationError("tenant_id must be a non-empty string.")
-    return tenant_id.strip()
+    cleaned = tenant_id.strip()
+    if len(cleaned) > 64:
+        raise PersistenceValidationError("tenant_id cannot exceed 64 characters.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise PersistenceValidationError("tenant_id contains disallowed control characters.")
+    return cleaned
 
 
 def validate_pagination_bounds(limit: Optional[int], offset: int) -> tuple[Optional[int], int]:

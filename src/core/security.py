@@ -25,6 +25,43 @@ _bearer_scheme = HTTPBearer(
     ),
 )
 
+_MAX_TENANT_ID_LENGTH = 64
+_MAX_SUBJECT_LENGTH = 256
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def _extract_scopes(raw_value: Any, *, claim_name: str) -> set[str]:
+    if raw_value is None:
+        return set()
+    if isinstance(raw_value, str):
+        if _has_control_chars(raw_value):
+            raise AuthenticationRequiredError(
+                f"JWT claim {claim_name!r} contains disallowed control characters."
+            )
+        return {s for s in raw_value.split() if s}
+    if isinstance(raw_value, (list, tuple)):
+        extracted: set[str] = set()
+        for item in raw_value:
+            if not isinstance(item, str):
+                raise AuthenticationRequiredError(
+                    f"JWT claim {claim_name!r} list entries must be strings."
+                )
+            if _has_control_chars(item):
+                raise AuthenticationRequiredError(
+                    f"JWT claim {claim_name!r} contains disallowed control characters."
+                )
+            cleaned = item.strip()
+            if cleaned:
+                extracted.add(cleaned)
+        return extracted
+    raise AuthenticationRequiredError(
+        f"JWT claim {claim_name!r} must be a string or list of strings."
+    )
+
+
 ALLOWED_OIDC_ASYMMETRIC_ALGS: frozenset[str] = frozenset(
     {
         "RS256",
@@ -134,12 +171,17 @@ class OidcJwtAuthVerifier:
                 f"Disallowed JWT signing algorithm(s) {disallowed}; only asymmetric JWKS algorithms are permitted."
             )
 
+        clean_tenant_claim = tenant_claim.strip()
+        clean_scope_claim = scope_claim.strip()
+        if not clean_tenant_claim or not clean_scope_claim:
+            raise ValueError("tenant_claim and scope_claim must be non-empty.")
+
         self.issuer = clean_issuer
         self.audience = clean_audience
         self.jwk_client = jwk_client
         self.algorithms = tuple(algorithms)
-        self.tenant_claim = tenant_claim
-        self.scope_claim = scope_claim
+        self.tenant_claim = clean_tenant_claim
+        self.scope_claim = clean_scope_claim
         self.leeway_seconds = int(leeway_seconds)
 
     async def verify(self, request: Request) -> AuthPrincipal:
@@ -182,34 +224,31 @@ class OidcJwtAuthVerifier:
         subject = claims.get("sub")
         if not isinstance(subject, str) or not subject.strip():
             raise AuthenticationRequiredError("JWT token missing valid subject claim.")
+        clean_subject = subject.strip()
+        if len(clean_subject) > _MAX_SUBJECT_LENGTH or _has_control_chars(clean_subject):
+            raise AuthenticationRequiredError("JWT token subject claim is invalid or overlong.")
 
         raw_tenant = claims.get(self.tenant_claim)
         if raw_tenant is not None and not isinstance(raw_tenant, str):
             raise AuthenticationRequiredError(
                 f"JWT claim {self.tenant_claim!r} must be a string."
             )
-        tenant_id = (
-            raw_tenant.strip()
-            if isinstance(raw_tenant, str) and raw_tenant.strip()
-            else None
-        )
+        tenant_id: Optional[str] = None
+        if isinstance(raw_tenant, str) and raw_tenant.strip():
+            clean_tenant = raw_tenant.strip()
+            if len(clean_tenant) > _MAX_TENANT_ID_LENGTH or _has_control_chars(clean_tenant):
+                raise AuthenticationRequiredError(
+                    f"JWT claim {self.tenant_claim!r} is invalid or exceeds {_MAX_TENANT_ID_LENGTH} characters."
+                )
+            tenant_id = clean_tenant
 
-        scopes: set[str] = set()
-        raw_scope = claims.get(self.scope_claim)
-        if isinstance(raw_scope, str):
-            scopes.update(s for s in raw_scope.split() if s)
-        elif isinstance(raw_scope, (list, tuple)):
-            scopes.update(str(s).strip() for s in raw_scope if str(s).strip())
+        scopes = _extract_scopes(claims.get(self.scope_claim), claim_name=self.scope_claim)
         # Optional standard Azure/Okta `scp` list support when scope_claim != 'scp'
         if self.scope_claim != "scp" and "scp" in claims:
-            raw_scp = claims["scp"]
-            if isinstance(raw_scp, (list, tuple)):
-                scopes.update(str(s).strip() for s in raw_scp if str(s).strip())
-            elif isinstance(raw_scp, str):
-                scopes.update(s for s in raw_scp.split() if s)
+            scopes |= _extract_scopes(claims.get("scp"), claim_name="scp")
 
         return AuthPrincipal(
-            subject=subject.strip(),
+            subject=clean_subject,
             auth_mechanism="oidc_jwt",
             scopes=frozenset(scopes),
             tenant_id=tenant_id,
@@ -281,7 +320,7 @@ def require_scopes(*required_scopes: str) -> Callable[..., AuthPrincipal]:
         principal: AuthPrincipal = Depends(get_current_principal),
     ) -> AuthPrincipal:
         mode: str = getattr(request.app.state, "auth_enforcement_mode", "disabled")
-        if mode != "required":
+        if mode != "required" and not principal.is_authenticated:
             return principal
         missing = [s for s in required_scopes if not principal.has_scope(s)]
         if missing:
@@ -298,11 +337,12 @@ async def require_tenant_principal(
     request: Request,
     principal: AuthPrincipal = Depends(get_current_principal),
 ) -> AuthPrincipal:
-    """Enforce non-empty `tenant_id` on tenant-scoped endpoints when auth is required."""
+    """Enforce non-empty `tenant_id` on tenant-scoped endpoints whenever auth is required or active."""
     mode: str = getattr(request.app.state, "auth_enforcement_mode", "disabled")
-    if mode == "required" and (not principal.tenant_id or not principal.tenant_id.strip()):
-        raise HTTPException(
-            status_code=403,
-            detail="Authenticated principal missing required tenant_id claim.",
-        )
+    if mode == "required" or principal.is_authenticated:
+        if not isinstance(principal.tenant_id, str) or not principal.tenant_id.strip():
+            raise HTTPException(
+                status_code=403,
+                detail="Authenticated principal missing required tenant_id claim.",
+            )
     return principal

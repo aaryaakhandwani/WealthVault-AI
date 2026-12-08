@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response, status
 from pydantic import ConfigDict, Field, model_validator
 
 from src.api.openapi import (
@@ -265,20 +265,23 @@ async def create_portfolio_snapshot(
     summary="List chronological portfolio snapshots strictly within caller tenant",
 )
 async def list_portfolio_snapshots(
-    portfolio_id: str,
     request: Request,
+    portfolio_id: str = Path(..., min_length=1, max_length=64),
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0, le=100_000),
     _principal: AuthPrincipal = Depends(require_tenant_principal),
 ) -> list[PersistedPortfolioSnapshotResponse]:
     """List chronological portfolio snapshots strictly for `(tenant_id, portfolio_id)`."""
+    cleaned_portfolio_id = portfolio_id.strip()
+    if not cleaned_portfolio_id:
+        raise HTTPException(status_code=422, detail="portfolio_id must be non-empty.")
     rows = await run_tenant_db_operation(
         request,
         operation_name="list_portfolio_snapshots",
         unavailable_detail="Database is not configured or unavailable.",
         work=lambda uow, tenant_id: uow.portfolio_snapshots.list_portfolio_snapshots(
             tenant_id=tenant_id,
-            portfolio_id=portfolio_id.strip(),
+            portfolio_id=cleaned_portfolio_id,
             limit=limit,
             offset=offset,
         ),

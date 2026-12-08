@@ -17,6 +17,7 @@ from src.core.persistence import (
     IdempotencyConflictError,
     PersistenceValidationError,
     compute_canonical_payload_digest,
+    require_non_empty_tenant_id,
 )
 from src.core.security import AuthPrincipal
 from src.db import SqlAlchemyUnitOfWork
@@ -30,22 +31,31 @@ def _tracer() -> trace.Tracer:
 
 
 def resolve_runtime_tenant_id(http_request: Request) -> str:
-    """Resolve authenticated tenant scope; fail closed with 403 when auth is required without tenant_id."""
+    """Resolve authenticated tenant scope; fail closed with 403 when auth is active without tenant_id."""
     mode: str = getattr(http_request.app.state, "auth_enforcement_mode", "disabled")
     principal: Optional[AuthPrincipal] = getattr(http_request.state, "principal", None)
-    tenant = (
-        principal.tenant_id.strip()
+    raw_tenant = (
+        principal.tenant_id
         if principal is not None and isinstance(principal.tenant_id, str)
         else ""
     )
-    if mode == "required":
-        if not tenant:
+    if mode == "required" or (principal is not None and principal.is_authenticated):
+        try:
+            return require_non_empty_tenant_id(raw_tenant)
+        except PersistenceValidationError as exc:
             raise HTTPException(
                 status_code=403,
-                detail="Authenticated principal missing required tenant_id claim.",
-            )
-        return tenant
-    return tenant or "default"
+                detail="Authenticated principal missing valid tenant_id claim.",
+            ) from exc
+    if raw_tenant.strip():
+        try:
+            return require_non_empty_tenant_id(raw_tenant)
+        except PersistenceValidationError as exc:
+            raise HTTPException(
+                status_code=403,
+                detail="Invalid tenant_id claim.",
+            ) from exc
+    return "default"
 
 
 def extract_idempotency_key(
