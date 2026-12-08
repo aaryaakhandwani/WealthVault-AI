@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from enum import Enum
@@ -56,6 +57,21 @@ def validate_pagination_bounds(limit: Optional[int], offset: int) -> tuple[Optio
     if limit is not None and limit <= 0:
         raise PersistenceValidationError("limit must be a positive integer.")
     return limit, offset
+
+
+def _require_non_empty_field(value: Any, *, field_name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise PersistenceValidationError(f"{field_name} must be a non-empty string.")
+    return value.strip()
+
+
+def _require_finite_float(value: Any, *, field_name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise PersistenceValidationError(f"{field_name} must be a finite number.")
+    num = float(value)
+    if not math.isfinite(num):
+        raise PersistenceValidationError(f"{field_name} must be finite, got {value!r}.")
+    return 0.0 if num == 0.0 else num
 
 
 def _canonicalize_for_json(value: Any) -> Any:
@@ -130,6 +146,26 @@ class ChurnStateSnapshot:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "tenant_id", require_non_empty_tenant_id(self.tenant_id))
+        object.__setattr__(
+            self, "entity_id", _require_non_empty_field(self.entity_id, field_name="entity_id")
+        )
+        object.__setattr__(
+            self,
+            "engine_name",
+            _require_non_empty_field(self.engine_name, field_name="engine_name"),
+        )
+        object.__setattr__(
+            self,
+            "recommendation",
+            _require_non_empty_field(self.recommendation, field_name="recommendation"),
+        )
+        object.__setattr__(
+            self,
+            "decision_score",
+            _require_finite_float(self.decision_score, field_name="decision_score"),
+        )
+        if self.last_sell_on is not None and self.last_sell_on > self.evaluated_on:
+            raise PersistenceValidationError("last_sell_on cannot be after evaluated_on.")
 
 
 @dataclass(frozen=True)
@@ -150,6 +186,21 @@ class InputSnapshotRecord:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "tenant_id", require_non_empty_tenant_id(self.tenant_id))
+        object.__setattr__(
+            self, "entity_id", _require_non_empty_field(self.entity_id, field_name="entity_id")
+        )
+        object.__setattr__(
+            self,
+            "source_domain",
+            _require_non_empty_field(self.source_domain, field_name="source_domain"),
+        )
+        object.__setattr__(
+            self,
+            "statement_basis",
+            _require_non_empty_field(self.statement_basis, field_name="statement_basis"),
+        )
+        if isinstance(self.restatement_sequence, bool) or self.restatement_sequence < 0:
+            raise PersistenceValidationError("restatement_sequence must be non-negative.")
         if self.available_as_of < self.period_end:
             raise PersistenceValidationError("available_as_of cannot predate period_end.")
 
@@ -170,6 +221,34 @@ class PortfolioSnapshotRecord:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "tenant_id", require_non_empty_tenant_id(self.tenant_id))
+        object.__setattr__(
+            self,
+            "portfolio_id",
+            _require_non_empty_field(self.portfolio_id, field_name="portfolio_id"),
+        )
+        total = _require_finite_float(self.total_value_inr, field_name="total_value_inr")
+        if total < 0.0:
+            raise PersistenceValidationError("total_value_inr cannot be negative.")
+        object.__setattr__(self, "total_value_inr", total)
+        if self.net_external_flow_inr is not None:
+            object.__setattr__(
+                self,
+                "net_external_flow_inr",
+                _require_finite_float(
+                    self.net_external_flow_inr, field_name="net_external_flow_inr"
+                ),
+            )
+        if self.turnover is not None:
+            object.__setattr__(
+                self, "turnover", _require_finite_float(self.turnover, field_name="turnover")
+            )
+        cleaned_weights = {
+            _require_non_empty_field(k, field_name="target_weights_json key"): _require_finite_float(
+                v, field_name=f"target_weights_json[{k!r}]"
+            )
+            for k, v in self.target_weights_json.items()
+        }
+        object.__setattr__(self, "target_weights_json", cleaned_weights)
 
 
 @runtime_checkable
@@ -300,6 +379,8 @@ class InMemoryAuditLedgerRepository:
                             f"Idempotency key {record.idempotency_key!r} reused with mismatched input digest."
                         )
                     return existing
+        if any(existing.audit_id == record.audit_id for existing in self._store + self._staged):
+            raise PersistenceValidationError("Audit record audit_id violated uniqueness constraint.")
         self._staged.append(record)
         return record
 
@@ -352,6 +433,15 @@ class InMemoryChurnStateRepository:
         self._store: list[ChurnStateSnapshot] = store if store is not None else []
         self._staged: list[ChurnStateSnapshot] = []
 
+    @staticmethod
+    def _natural_key(snapshot: ChurnStateSnapshot) -> tuple[str, str, str, date]:
+        return (
+            snapshot.tenant_id,
+            snapshot.entity_id,
+            snapshot.engine_name,
+            snapshot.evaluated_on,
+        )
+
     def get_latest_state(
         self,
         *,
@@ -361,9 +451,15 @@ class InMemoryChurnStateRepository:
         as_of_date: Optional[date] = None,
     ) -> Optional[ChurnStateSnapshot]:
         tid = require_non_empty_tenant_id(tenant_id)
+        merged: dict[tuple[str, str, str, date], ChurnStateSnapshot] = {}
+        for item in self._store:
+            merged[self._natural_key(item)] = item
+        for item in self._staged:
+            merged[self._natural_key(item)] = item
+
         eligible = [
             s
-            for s in (self._store + self._staged)
+            for s in merged.values()
             if s.tenant_id == tid
             and s.entity_id == entity_id
             and s.engine_name == engine_name
@@ -374,10 +470,16 @@ class InMemoryChurnStateRepository:
         return max(eligible, key=lambda s: s.evaluated_on)
 
     def save_state(self, snapshot: ChurnStateSnapshot) -> None:
+        key = self._natural_key(snapshot)
+        self._staged = [s for s in self._staged if self._natural_key(s) != key]
         self._staged.append(snapshot)
 
     def _commit(self) -> None:
-        self._store.extend(self._staged)
+        staged_by_key = {self._natural_key(s): s for s in self._staged}
+        self._store[:] = [
+            s for s in self._store if self._natural_key(s) not in staged_by_key
+        ]
+        self._store.extend(staged_by_key.values())
         self._staged.clear()
 
     def _rollback(self) -> None:
@@ -401,6 +503,8 @@ class InMemoryInputSnapshotRepository:
             snapshot.restatement_sequence,
         )
         for existing in self._store + self._staged:
+            if existing.snapshot_id == snapshot.snapshot_id:
+                raise PersistenceValidationError("Duplicate input snapshot snapshot_id.")
             ex_key = (
                 existing.tenant_id,
                 existing.entity_id,
@@ -454,6 +558,13 @@ class InMemoryPortfolioSnapshotRepository:
         self._staged: list[PortfolioSnapshotRecord] = []
 
     def save_portfolio_snapshot(self, snapshot: PortfolioSnapshotRecord) -> None:
+        if any(
+            existing.portfolio_snapshot_id == snapshot.portfolio_snapshot_id
+            for existing in self._store + self._staged
+        ):
+            raise PersistenceValidationError(
+                "Portfolio snapshot portfolio_snapshot_id violated uniqueness constraint."
+            )
         self._staged.append(snapshot)
 
     def list_portfolio_snapshots(
