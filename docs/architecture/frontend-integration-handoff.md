@@ -62,8 +62,10 @@ Starts `db` (`postgres:16-alpine` on `:5432`), runs `alembic upgrade head` via `
 
 | Tag | Method & Path | Status | Key Schemas (Request -> Response) | Notes |
 |---|---|---|---|---|
-| **System** | `GET /health`, `GET /api/v1/health` | `200` | — -> `HealthResponse` | Process liveness (`status: "ok"`, `environment`, `version`). |
-| **System** | `GET /ready`, `GET /api/v1/ready` | `200`, `503` | — -> `ReadinessResponse` | Probes DB (`database: "ok" \| "not_configured" \| "unavailable"`). |
+| **System** | `GET /health` | `200` | — -> `HealthResponse` | Unauthenticated process liveness (`status: "ok"`, `environment`, `version`). |
+| **System** | `GET /api/v1/health` | `200`, `401`, `403`, `503` | — -> `HealthResponse` | Versioned health check subject to `get_current_principal`. |
+| **System** | `GET /ready` | `200`, `503` | — -> `ReadinessResponse` | Unauthenticated DB readiness probe (`database: "ok" \| "not_configured" \| "unavailable"`). |
+| **System** | `GET /api/v1/ready` | `200`, `401`, `403`, `503` | — -> `ReadinessResponse` | Versioned DB readiness check subject to `get_current_principal`. |
 | **Audit** | `GET /api/v1/audit/runs/{audit_id}` | `200`, `401`, `403`, `404`, `503` | Path `audit_id` -> `AuditRunResponse` | Strictly filtered by caller `tenant_id`. Requires DB. |
 | **Audit** | `GET /api/v1/audit/runs` | `200`, `401`, `403`, `422`, `503` | Query `input_digest_sha256` (64 hex), `limit` (`1..500`), `offset` (`0..100000`) -> `list[AuditRunResponse]` | Deterministic paginated lookup of prior runs by canonical input digest. Requires DB. |
 | **Audit** | `POST /api/v1/audit/input-snapshots` | `201`, `401`, `403`, `409`, `422`, `503` | `InputSnapshotCreateRequest` -> `InputSnapshotResponse` | Immutable PIT restatement snapshot (`available_as_of >= period_end`). |
@@ -74,7 +76,7 @@ Starts `db` (`postgres:16-alpine` on `:5432`), runs `alembic upgrade head` via `
 | **Financial** | `POST /api/v1/financial/equity/score` | `200`, `401`–`503` | `EquityScoringRequest` -> `EquityScoringResponse` | PIT multi-factor equity ranking, macro weighting, churn control. Emits `X-Audit-ID`. |
 | **Financial** | `POST /api/v1/financial/health-score` | `200`, `401`–`503` | `CompanyHealthAssessmentRequest` -> `CompanyHealthAssessmentResponse` | 0–100 health score, peer benchmarks, beta, risk rules, TTM, ML features. Emits `X-Audit-ID`. |
 | **Smart Liquidation** | `POST /api/v1/liquidation/plan` | `200`, `401`–`503` | `LiquidationRequest` -> `LiquidationPlan` | Ranked liquidation plan (max 10,000 assets; requires `Z` UTC timestamps, non-negative `[0,1]` `max_drawdown`). Emits `X-Audit-ID`. |
-| **Smart Liquidation** | `GET /api/v1/liquidation/calibration-diagnostics` | `200`, `401`–`503` | Queries `market_state`, `urgency_days` -> `CalibrationDiagnosticsResponse` | Inspect Phase 2 alpha-band reachability & warnings. |
+| **Smart Liquidation** | `GET /api/v1/liquidation/calibration-diagnostics` | `200`, `401`, `403`, `422`, `503` | Queries `market_state`, `urgency_days` -> `CalibrationDiagnosticsResponse` | Inspect Phase 2 alpha-band reachability & warnings. |
 | **Portfolio** | `POST /api/v1/portfolio/analyze` | `200`, `401`–`503` | `PortfolioValuationRequest` -> `PortfolioAnalysisResponse` | Holdings valuation, allocation breakdown, diversification, construction sizing. Emits `X-Audit-ID`. |
 | **Portfolio** | `POST /api/v1/portfolio/mutual-funds/evaluate` | `200`, `401`–`503` | `MutualFundEvaluationRequest` -> `MutualFundEvaluationResponse` | 12-layer Mutual Fund engine (`DecisionScoreMF`), suitability, churn. Emits `X-Audit-ID`. |
 | **Portfolio** | `POST /api/v1/portfolio/rebalance-proposal` | `200`, `401`–`503` | `RebalanceProposalRequest` -> `RebalanceProposalResponse` | **Strictly `execution_mode: "PROPOSAL_ONLY"`** (`PRQ-05`). Emits `X-Audit-ID`. |
@@ -118,7 +120,7 @@ Starts `db` (`postgres:16-alpine` on `:5432`), runs `alembic upgrade head` via `
   "target_weights": { "EQ_1": 0.70, "CASH_1": 0.30 }
 }
 ```
-**Key Response Fields:** `execution_mode: "PROPOSAL_ONLY"`, `feasible`, `proposal_status`, `proposal_digest_sha256`, `turnover`, `deltas`, and explicit `omitted_execution_rules` noting tax-lot/rounding/settlement exclusions.
+**Key Response Fields:** `execution_mode: "PROPOSAL_ONLY"`, `feasible`, `proposal_status`, `proposal_digest_sha256`, `turnover`, `holdings` (array of `HoldingRebalanceDelta` items with action/delta/notional details), and explicit `omitted_execution_rules` noting tax-lot/rounding/settlement exclusions.
 
 ### C. Gold Decision Engine (`POST /api/v1/recommendations/gold`)
 **Request:**
@@ -127,13 +129,18 @@ Starts `db` (`postgres:16-alpine` on `:5432`), runs `alembic upgrade head` via `
   "asset_symbol": "GLD",
   "evaluation_date": "2026-05-01",
   "forward": { "expected_change_pct": 8.0, "current_price": 220.0 },
-  "risk": { "volatility_score": 0.20, "max_drawdown_1y": 0.08, "gold_daily_returns_3y": [0.001, 0.002], "tail_corr_gold_equity": -0.3 },
+  "risk": {
+    "volatility_score": 0.20,
+    "max_drawdown_1y": 0.08,
+    "gold_daily_returns_3y": [0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001],
+    "tail_corr_gold_equity": -0.3
+  },
   "technical": { "trend": "Uptrend", "rsi_signal": "Oversold", "macd_signal": "Bullish" },
   "macro": { "real_rate_regime": "NEGATIVE", "risk_regime": "RISK_OFF" },
   "model_quality": { "mape": 4.0, "error_series": [-0.5, 0.2, 0.3], "coverage_years": 9.0, "regime_match_score": 0.85 }
 }
 ```
-> **Important UI Rule (`PRQ-04`):** If any required block (e.g., `macro` or `forward`) is missing, the backend returns `200 OK` with `overall_status: "MISSING_INPUT"`, `decision_score: null`, and `recommendation: null` — UIs must render an explicit incomplete-input state rather than substituting `0`.
+> **Important UI Rule (`PRQ-04`):** `risk.gold_daily_returns_3y` requires at least `20` observations (fewer yields `overall_status: "NOT_INTERPRETABLE"`, `20–251` yields `"LOW_CONFIDENCE"`, `>= 252` yields `"VALID"`), and omitting any required block (e.g., `macro` or `forward`) returns `200 OK` with `overall_status: "MISSING_INPUT"`, `decision_score: null`, and `recommendation: null` — UIs must render an explicit incomplete-input state rather than substituting `0`.
 
 ### D. Financial Statement Analysis (`POST /api/v1/financial/analyze`)
 **Request:**

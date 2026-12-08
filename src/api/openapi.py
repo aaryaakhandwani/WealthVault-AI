@@ -61,6 +61,14 @@ OPENAPI_TAGS: list[dict[str, str]] = [
 ]
 
 
+PROTECTED_READ_RESPONSES: dict[int | str, dict[str, Any]] = {
+    400: {"model": ApiErrorResponse, "description": "Invalid host header or request parameters."},
+    401: {"model": ApiErrorResponse, "description": "Missing or invalid Bearer JWT (when AUTH_ENFORCEMENT_MODE='required')."},
+    403: {"model": ApiErrorResponse, "description": "Missing required scope or tenant_id claim."},
+    500: {"model": ApiErrorResponse, "description": "Unexpected internal error (sanitized; correlated via X-Request-ID)."},
+    503: {"model": ApiErrorResponse, "description": "Auth provider (JWKS) or configured database unavailable."},
+}
+
 AUDITED_CALCULATION_RESPONSES: dict[int | str, dict[str, Any]] = {
     400: {"model": ApiErrorResponse, "description": "Invalid host header or malformed Content-Length header."},
     401: {"model": ApiErrorResponse, "description": "Missing or invalid Bearer JWT (when AUTH_ENFORCEMENT_MODE='required')."},
@@ -72,17 +80,29 @@ AUDITED_CALCULATION_RESPONSES: dict[int | str, dict[str, Any]] = {
 }
 
 TENANT_WRITE_RESPONSES: dict[int | str, dict[str, Any]] = {
+    400: {"model": ApiErrorResponse, "description": "Invalid host header or malformed Content-Length header."},
     401: {"model": ApiErrorResponse, "description": "Missing or invalid Bearer JWT (when AUTH_ENFORCEMENT_MODE='required')."},
     403: {"model": ApiErrorResponse, "description": "Authenticated principal missing required tenant_id claim."},
     409: {"model": ApiErrorResponse, "description": "Duplicate restatement conflict or constraint violation."},
     413: {"model": ApiErrorResponse, "description": "Request payload exceeds MAX_REQUEST_BODY_BYTES."},
+    500: {"model": ApiErrorResponse, "description": "Unexpected internal error (sanitized; correlated via X-Request-ID)."},
+    503: {"model": ApiErrorResponse, "description": "Database persistence is not configured or unavailable."},
+}
+
+TENANT_LIST_RESPONSES: dict[int | str, dict[str, Any]] = {
+    400: {"model": ApiErrorResponse, "description": "Invalid host header or malformed query/path parameters."},
+    401: {"model": ApiErrorResponse, "description": "Missing or invalid Bearer JWT (when AUTH_ENFORCEMENT_MODE='required')."},
+    403: {"model": ApiErrorResponse, "description": "Authenticated principal missing required tenant_id claim."},
+    500: {"model": ApiErrorResponse, "description": "Unexpected internal error (sanitized; correlated via X-Request-ID)."},
     503: {"model": ApiErrorResponse, "description": "Database persistence is not configured or unavailable."},
 }
 
 TENANT_READ_RESPONSES: dict[int | str, dict[str, Any]] = {
+    400: {"model": ApiErrorResponse, "description": "Invalid host header or malformed query/path parameters."},
     401: {"model": ApiErrorResponse, "description": "Missing or invalid Bearer JWT (when AUTH_ENFORCEMENT_MODE='required')."},
     403: {"model": ApiErrorResponse, "description": "Authenticated principal missing required tenant_id claim."},
     404: {"model": ApiErrorResponse, "description": "Record not found inside caller tenant."},
+    500: {"model": ApiErrorResponse, "description": "Unexpected internal error (sanitized; correlated via X-Request-ID)."},
     503: {"model": ApiErrorResponse, "description": "Database persistence is not configured or unavailable."},
 }
 
@@ -190,6 +210,8 @@ __all__ = [
     "AUDITED_CALCULATION_RESPONSES",
     "ApiErrorResponse",
     "OPENAPI_TAGS",
+    "PROTECTED_READ_RESPONSES",
+    "TENANT_LIST_RESPONSES",
     "TENANT_READ_RESPONSES",
     "TENANT_WRITE_RESPONSES",
     "install_openapi_customizations",

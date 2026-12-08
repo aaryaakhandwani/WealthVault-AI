@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict
 
-from src.api.openapi import AUDITED_CALCULATION_RESPONSES
+from src.api.openapi import AUDITED_CALCULATION_RESPONSES, PROTECTED_READ_RESPONSES
 from src.core.audit_runtime import execute_audited_endpoint_async
 from src.core.persistence import AuditRunStatus
 from src.liquidation.engine import LiquidationPlan, SmartLiquidationEngine
@@ -30,7 +30,7 @@ from src.liquidation.scoring import (
 
 MAX_API_ASSETS = 10_000
 
-router = APIRouter(prefix="/liquidation", tags=["Smart Liquidation"], responses=AUDITED_CALCULATION_RESPONSES)
+router = APIRouter(prefix="/liquidation", tags=["Smart Liquidation"])
 
 _REGISTRY = create_phase2_policy_registry()
 _ENGINE = SmartLiquidationEngine(_REGISTRY)
@@ -60,6 +60,7 @@ class CalibrationDiagnosticsResponse(BaseModel):
 @router.post(
     "/plan",
     response_model=LiquidationPlan,
+    responses=AUDITED_CALCULATION_RESPONSES,
     summary="Compute Smart Liquidation Plan",
     description=(
         "Evaluates portfolio holdings under the Phase 2 Smart Liquidation Engine "
@@ -115,6 +116,7 @@ async def create_liquidation_plan(
 @router.get(
     "/calibration-diagnostics",
     response_model=CalibrationDiagnosticsResponse,
+    responses=PROTECTED_READ_RESPONSES,
     summary="Inspect Alpha Band Reachability Diagnostics",
     description=(
         "Reports theoretical BaseSellScore and AdjSellScore bounds and whether "

@@ -1,11 +1,14 @@
 from contextlib import asynccontextmanager
 import logging
+import math
 import re
 import time
 import uuid
-from typing import AsyncIterator, Optional
+from typing import Any, AsyncIterator, Optional
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from opentelemetry import trace
@@ -25,6 +28,17 @@ logger = logging.getLogger("wealthvault.api")
 
 class _BodyTooLargeError(Exception):
     """Internal signal raised when streamed HTTP request body exceeds limit."""
+
+
+def _sanitize_validation_payload(value: Any) -> Any:
+    """Replace non-finite floats in Pydantic errors so Starlette JSON rendering returns 422 instead of 500."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _sanitize_validation_payload(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_validation_payload(item) for item in value]
+    return value
 
 
 def create_app(
@@ -233,6 +247,18 @@ def create_app(
             },
         )
         return response
+
+    @app.exception_handler(RequestValidationError)
+    async def sanitized_validation_exception_handler(
+        _request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        safe_errors = _sanitize_validation_payload(
+            jsonable_encoder(
+                exc.errors(),
+                custom_encoder={float: lambda v: str(v) if not math.isfinite(v) else v},
+            )
+        )
+        return JSONResponse(status_code=422, content={"detail": safe_errors})
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
