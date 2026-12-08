@@ -217,7 +217,7 @@ class SqlAlchemyChurnStateRepository:
             with self._session.begin_nested():
                 self._session.add(row)
                 self._session.flush()
-        except IntegrityError:
+        except IntegrityError as exc:
             existing = self._session.execute(
                 select(ChurnStateORM).where(
                     ChurnStateORM.tenant_id == snapshot.tenant_id,
@@ -225,7 +225,11 @@ class SqlAlchemyChurnStateRepository:
                     ChurnStateORM.engine_name == snapshot.engine_name,
                     ChurnStateORM.evaluated_on == snapshot.evaluated_on,
                 )
-            ).scalar_one()
+            ).scalar_one_or_none()
+            if existing is None:
+                raise PersistenceValidationError(
+                    "Concurrent churn state update conflicted and row disappeared."
+                ) from exc
             existing.decision_score = snapshot.decision_score
             existing.recommendation = snapshot.recommendation
             existing.last_sell_on = snapshot.last_sell_on

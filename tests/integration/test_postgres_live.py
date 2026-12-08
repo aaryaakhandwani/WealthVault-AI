@@ -7,6 +7,7 @@ and locally whenever `WEALTHVAULT_TEST_POSTGRES_URL` is exported.
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 
@@ -19,6 +20,9 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from src.core.config import Settings
 from src.core.persistence import (
+    AuditRunStatus,
+    CalculationAuditRecord,
+    ChurnStateSnapshot,
     InputSnapshotRecord,
     PersistenceValidationError,
     PortfolioSnapshotRecord,
@@ -254,6 +258,55 @@ def test_postgres16_migrations_constraints_savepoints_and_api_audit() -> None:
             == 0.88
         )
 
+    # Concurrent Postgres 16 savepoint recovery for idempotency & churn upsert
+    race_engine = create_db_engine(_PG_URL, pool_size=6, max_overflow=4)
+    pg_sf = create_session_factory(race_engine)
+
+    def _pg_race_idemp(idx: int) -> str:
+        with SqlAlchemyUnitOfWork(pg_sf) as uow:
+            saved = uow.audit_ledger.record_run(
+                CalculationAuditRecord(
+                    audit_id=f"pg-race-{idx}",
+                    tenant_id="pg-race-tenant",
+                    engine_name="risk_metrics",
+                    engine_version="1.0.0",
+                    config_version="v1",
+                    input_digest_sha256="e" * 64,
+                    as_of_date=date(2026, 6, 1),
+                    status=AuditRunStatus.SUCCEEDED,
+                    idempotency_key="pg-concurrent-key",
+                )
+            )
+            uow.commit()
+            return saved.audit_id
+
+    def _pg_race_churn(idx: int) -> None:
+        with SqlAlchemyUnitOfWork(pg_sf) as uow:
+            uow.churn_states.save_state(
+                ChurnStateSnapshot(
+                    tenant_id="pg-race-tenant",
+                    entity_id="TCS",
+                    engine_name="equity_scoring",
+                    decision_score=0.5 + (idx * 0.01),
+                    recommendation="BUY",
+                    evaluated_on=date(2026, 6, 1),
+                )
+            )
+            uow.commit()
+
+    try:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            raced_ids = list(pool.map(_pg_race_idemp, range(8)))
+            list(pool.map(_pg_race_churn, range(8)))
+        assert len(set(raced_ids)) == 1
+        with pg_sf() as s:
+            row_count = s.execute(
+                text("SELECT COUNT(*) FROM churn_state_history WHERE tenant_id = 'pg-race-tenant'")
+            ).scalar_one()
+            assert row_count == 1
+    finally:
+        race_engine.dispose()
+
     # Verify PostgreSQL statement_timeout option actually aborts long-running queries cleanly
     timeout_engine = create_db_engine(_PG_URL, statement_timeout_ms=150)
     try:
@@ -263,4 +316,3 @@ def test_postgres16_migrations_constraints_savepoints_and_api_audit() -> None:
                 conn.execute(text("SELECT pg_sleep(1)"))
     finally:
         timeout_engine.dispose()
-        engine.dispose()
