@@ -9,7 +9,11 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from src.api.openapi import TENANT_READ_RESPONSES, TENANT_WRITE_RESPONSES
+from src.api.openapi import (
+    TENANT_LIST_RESPONSES,
+    TENANT_READ_RESPONSES,
+    TENANT_WRITE_RESPONSES,
+)
 from src.core.audit_runtime import run_tenant_db_operation
 from src.core.persistence import (
     ChurnStateSnapshot,
@@ -86,7 +90,7 @@ async def get_audit_run(
 @router.get(
     "/runs",
     response_model=list[AuditRunResponse],
-    responses=TENANT_READ_RESPONSES,
+    responses=TENANT_LIST_RESPONSES,
     summary="List calculation audit runs matching input SHA-256 digest within caller tenant",
 )
 async def list_audit_runs(
@@ -129,6 +133,28 @@ async def list_audit_runs(
     ]
 
 
+_MAX_JSON_PAYLOAD_DEPTH = 12
+
+
+def _validate_finite_json_value(value: Any, *, depth: int = 0) -> None:
+    if depth > _MAX_JSON_PAYLOAD_DEPTH:
+        raise ValueError(
+            f"normalized_payload_json nesting depth cannot exceed {_MAX_JSON_PAYLOAD_DEPTH}."
+        )
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(
+            "normalized_payload_json cannot contain non-finite floats (NaN or Infinity)."
+        )
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if not isinstance(k, str):
+                raise ValueError("normalized_payload_json keys must be strings.")
+            _validate_finite_json_value(v, depth=depth + 1)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _validate_finite_json_value(item, depth=depth + 1)
+
+
 class InputSnapshotCreateRequest(BaseModel):
     """Immutable versioned point-in-time input snapshot payload."""
 
@@ -166,6 +192,7 @@ class InputSnapshotCreateRequest(BaseModel):
             raise ValueError("available_as_of cannot predate period_end.")
         if len(self.normalized_payload_json) > 2000:
             raise ValueError("normalized_payload_json cannot exceed 2000 keys.")
+        _validate_finite_json_value(self.normalized_payload_json)
         return self
 
 

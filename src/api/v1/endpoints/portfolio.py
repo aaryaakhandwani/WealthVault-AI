@@ -10,7 +10,7 @@ from pydantic import ConfigDict, Field, model_validator
 
 from src.api.openapi import (
     AUDITED_CALCULATION_RESPONSES,
-    TENANT_READ_RESPONSES,
+    TENANT_LIST_RESPONSES,
     TENANT_WRITE_RESPONSES,
 )
 from src.core.audit_runtime import execute_audited_endpoint, run_tenant_db_operation
@@ -34,13 +34,14 @@ from src.portfolio.schemas import (
 )
 from src.portfolio.valuation import evaluate_portfolio
 
-router = APIRouter(prefix="/portfolio", tags=["Portfolio"], responses=AUDITED_CALCULATION_RESPONSES)
+router = APIRouter(prefix="/portfolio", tags=["Portfolio"])
 
 
 @router.post(
     "/analyze",
     response_model=PortfolioAnalysisResponse,
     status_code=status.HTTP_200_OK,
+    responses=AUDITED_CALCULATION_RESPONSES,
     summary="Evaluate multi-asset portfolio valuation, allocations, risk, and sizing",
 )
 def analyze_portfolio(
@@ -83,6 +84,7 @@ def analyze_portfolio(
     "/mutual-funds/evaluate",
     response_model=MutualFundEvaluationResponse,
     status_code=status.HTTP_200_OK,
+    responses=AUDITED_CALCULATION_RESPONSES,
     summary="Evaluate peer-normalized 12-layer mutual fund scores (`DecisionScoreMF`)",
 )
 def evaluate_mutual_funds_endpoint(
@@ -115,6 +117,7 @@ def evaluate_mutual_funds_endpoint(
     "/rebalance-proposal",
     response_model=RebalanceProposalResponse,
     status_code=status.HTTP_200_OK,
+    responses=AUDITED_CALCULATION_RESPONSES,
     summary="Generate deterministic PROPOSAL_ONLY portfolio reallocation deltas",
 )
 def generate_rebalance_proposal_endpoint(
@@ -261,7 +264,7 @@ async def create_portfolio_snapshot(
 @router.get(
     "/{portfolio_id}/snapshots",
     response_model=list[PersistedPortfolioSnapshotResponse],
-    responses=TENANT_READ_RESPONSES,
+    responses=TENANT_LIST_RESPONSES,
     summary="List chronological portfolio snapshots strictly within caller tenant",
 )
 async def list_portfolio_snapshots(
