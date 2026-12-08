@@ -15,6 +15,7 @@ from src.db.repositories import (
     SqlAlchemyUnitOfWork,
 )
 from src.db.session import (
+    build_postgres_connect_args,
     check_database_health,
     create_db_engine,
     create_session_factory,
@@ -31,6 +32,7 @@ __all__ = [
     "SqlAlchemyInputSnapshotRepository",
     "SqlAlchemyPortfolioSnapshotRepository",
     "SqlAlchemyUnitOfWork",
+    "build_postgres_connect_args",
     "check_database_health",
     "create_db_engine",
     "create_session_factory",

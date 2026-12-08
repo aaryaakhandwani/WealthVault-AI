@@ -15,6 +15,7 @@ from src.api.openapi import OPENAPI_TAGS, install_openapi_customizations
 from src.api.v1.endpoints.health import router as health_router
 from src.api.v1.router import api_router
 from src.core.config import Settings, get_settings
+from src.core.logging_config import configure_logging
 from src.core.security import AuthVerifier, OidcJwtAuthVerifier, get_current_principal
 from src.db.session import create_db_engine, create_session_factory
 
@@ -33,6 +34,7 @@ def create_app(
 ) -> FastAPI:
     """Application factory for WealthVault-AI FastAPI backend."""
     settings = settings_override or get_settings()
+    configure_logging(log_format=settings.LOG_FORMAT, log_level=settings.LOG_LEVEL)
     resolved_verifier = auth_verifier
     if (
         resolved_verifier is None
@@ -64,6 +66,10 @@ def create_app(
             settings.DATABASE_URL,
             pool_size=settings.DATABASE_POOL_SIZE,
             max_overflow=settings.DATABASE_MAX_OVERFLOW,
+            pool_recycle=settings.DATABASE_POOL_RECYCLE_SECONDS,
+            pool_timeout=settings.DATABASE_POOL_TIMEOUT_SECONDS,
+            connect_timeout_seconds=settings.DATABASE_CONNECT_TIMEOUT_SECONDS,
+            statement_timeout_ms=settings.DATABASE_STATEMENT_TIMEOUT_MS,
             echo=settings.DATABASE_ECHO,
         )
 
@@ -206,6 +212,7 @@ def create_app(
         duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
         principal = getattr(request.state, "principal", None)
         tenant_id = getattr(principal, "tenant_id", None) if principal is not None else None
+        audit_id = response.headers.get("X-Audit-ID")
         logger.info(
             "http_request method=%s path=%s status=%s duration_ms=%s request_id=%s tenant_id=%s audit_id=%s",
             request.method,
@@ -214,7 +221,16 @@ def create_app(
             duration_ms,
             request_id,
             tenant_id or "-",
-            response.headers.get("X-Audit-ID", "-"),
+            audit_id or "-",
+            extra={
+                "method": request.method,
+                "path": request.url.path,
+                "status_code": response.status_code,
+                "duration_ms": duration_ms,
+                "request_id": request_id,
+                "tenant_id": str(tenant_id) if tenant_id else "-",
+                "audit_id": audit_id or "-",
+            },
         )
         return response
 
@@ -226,6 +242,11 @@ def create_app(
             type(exc).__name__,
             request.url.path,
             request_id,
+            extra={
+                "path": request.url.path,
+                "request_id": request_id,
+                "error_type": type(exc).__name__,
+            },
         )
         return JSONResponse(
             status_code=500,
