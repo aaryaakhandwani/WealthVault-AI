@@ -6,7 +6,7 @@ import math
 from datetime import date, datetime
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.api.openapi import TENANT_READ_RESPONSES, TENANT_WRITE_RESPONSES
@@ -48,17 +48,20 @@ class AuditRunResponse(BaseModel):
     summary="Fetch one calculation audit run strictly within caller tenant",
 )
 async def get_audit_run(
-    audit_id: str,
     request: Request,
+    audit_id: str = Path(..., min_length=1, max_length=64),
     _principal: AuthPrincipal = Depends(require_tenant_principal),
 ) -> AuditRunResponse:
     """Return one audit record owned by the caller's tenant, or 404 if absent/cross-tenant."""
+    cleaned_audit_id = audit_id.strip()
+    if not cleaned_audit_id:
+        raise HTTPException(status_code=422, detail="audit_id must be non-empty.")
     rec = await run_tenant_db_operation(
         request,
         operation_name="get_audit_run",
         unavailable_detail="Audit ledger database is not configured or unavailable.",
         work=lambda uow, tenant_id: uow.audit_ledger.get_run(
-            tenant_id=tenant_id, audit_id=audit_id
+            tenant_id=tenant_id, audit_id=cleaned_audit_id
         ),
     )
     if rec is None:
