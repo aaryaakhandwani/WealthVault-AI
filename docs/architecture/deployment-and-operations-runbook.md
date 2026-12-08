@@ -20,6 +20,9 @@ This runbook documents how to configure, validate, migrate, launch, monitor, and
 | `EXPOSE_API_DOCS_IN_PRODUCTION` | `false` | `false` (recommended) | Hides `/docs`, `/redoc`, `/openapi.json` |
 | `DATABASE_URL` | unset (stateless) | `postgresql+psycopg://...` (`PRQ-02`) | `sqlite` URLs rejected in production |
 | `DATABASE_POOL_SIZE` / `DATABASE_MAX_OVERFLOW` | `5` / `10` | Sized per worker replicas | Adjust so `workers * (pool_size + max_overflow) < pg max_connections` |
+| `DATABASE_POOL_RECYCLE_SECONDS` / `DATABASE_POOL_TIMEOUT_SECONDS` | `1800` / `30` | `60..86400` / `1..300` | Recycles idle PG connections (`pool_pre_ping=True`) and bounds pool checkout wait |
+| `DATABASE_CONNECT_TIMEOUT_SECONDS` / `DATABASE_STATEMENT_TIMEOUT_MS` | `10` / `30000` | `1..120` / `>0` recommended | Applied cleanly to `psycopg`/`psycopg2` (SQLite unaffected; `0` disables `statement_timeout`) |
+| `LOG_FORMAT` / `LOG_LEVEL` | `text` / `INFO` | `json` (recommended for aggregators) / `INFO` | Allowlisted non-PII correlation metadata only (`request_id`, `tenant_id`, `audit_id`) |
 
 ---
 

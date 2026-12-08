@@ -15,7 +15,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from src.core.config import Settings
 from src.core.persistence import (
@@ -253,3 +253,14 @@ def test_postgres16_migrations_constraints_savepoints_and_api_audit() -> None:
             ).json()["decision_score"]
             == 0.88
         )
+
+    # Verify PostgreSQL statement_timeout option actually aborts long-running queries cleanly
+    timeout_engine = create_db_engine(_PG_URL, statement_timeout_ms=150)
+    try:
+        with timeout_engine.connect() as conn:
+            assert conn.execute(text("SHOW statement_timeout")).scalar() == "150ms"
+            with pytest.raises(SQLAlchemyError):
+                conn.execute(text("SELECT pg_sleep(1)"))
+    finally:
+        timeout_engine.dispose()
+        engine.dispose()

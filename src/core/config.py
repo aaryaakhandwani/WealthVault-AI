@@ -43,13 +43,28 @@ class Settings(BaseSettings):
     DATABASE_URL: Optional[str] = None
     DATABASE_POOL_SIZE: int = Field(default=5, ge=1, le=100)
     DATABASE_MAX_OVERFLOW: int = Field(default=10, ge=0, le=100)
+    DATABASE_POOL_RECYCLE_SECONDS: int = Field(default=1800, ge=60, le=86400)
+    DATABASE_POOL_TIMEOUT_SECONDS: int = Field(default=30, ge=1, le=300)
+    DATABASE_CONNECT_TIMEOUT_SECONDS: int = Field(default=10, ge=1, le=120)
+    DATABASE_STATEMENT_TIMEOUT_MS: int = Field(default=30_000, ge=0, le=600_000)
     DATABASE_ECHO: bool = False
 
-    @field_validator("ENVIRONMENT", "AUTH_ENFORCEMENT_MODE", mode="before")
+    # Safe logging controls (`text` keeps default logs unchanged; `json` emits structured JSON)
+    LOG_FORMAT: Literal["text", "json"] = "text"
+    LOG_LEVEL: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+
+    @field_validator("ENVIRONMENT", "AUTH_ENFORCEMENT_MODE", "LOG_FORMAT", mode="before")
     @classmethod
     def normalize_environment(cls, value: Union[str, None]) -> str:
         if isinstance(value, str):
             return value.strip().lower()
+        return value  # type: ignore[return-value]
+
+    @field_validator("LOG_LEVEL", mode="before")
+    @classmethod
+    def normalize_log_level(cls, value: Union[str, None]) -> str:
+        if isinstance(value, str):
+            return value.strip().upper()
         return value  # type: ignore[return-value]
 
     @field_validator("OIDC_ISSUER", "OIDC_AUDIENCE", "OIDC_JWKS_URL", "DATABASE_URL", mode="before")

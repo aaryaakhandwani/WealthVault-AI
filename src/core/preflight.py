@@ -196,10 +196,23 @@ def run_preflight_checks(
                 )
             )
     elif check_db:
+        if settings.ENVIRONMENT == "production" and settings.DATABASE_STATEMENT_TIMEOUT_MS == 0:
+            checks.append(
+                PreflightCheckItem(
+                    name="database_statement_timeout",
+                    status="WARN",
+                    detail="DATABASE_STATEMENT_TIMEOUT_MS is 0 (disabled) in production.",
+                    remediation="Configure a bounded DATABASE_STATEMENT_TIMEOUT_MS (e.g. 30000 ms) unless managed at DB/pooler level.",
+                )
+            )
         engine = create_db_engine(
             settings.DATABASE_URL,
             pool_size=settings.DATABASE_POOL_SIZE,
             max_overflow=settings.DATABASE_MAX_OVERFLOW,
+            pool_recycle=settings.DATABASE_POOL_RECYCLE_SECONDS,
+            pool_timeout=settings.DATABASE_POOL_TIMEOUT_SECONDS,
+            connect_timeout_seconds=settings.DATABASE_CONNECT_TIMEOUT_SECONDS,
+            statement_timeout_ms=settings.DATABASE_STATEMENT_TIMEOUT_MS,
         )
         try:
             ok, err_name = check_database_health(engine)
