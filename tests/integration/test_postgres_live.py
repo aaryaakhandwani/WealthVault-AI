@@ -19,10 +19,15 @@ from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from src.core.config import Settings
+from src.core.csv_ingestion import (
+    parse_point_in_time_filings_csv,
+    persist_filing_batch,
+)
 from src.core.persistence import (
     AuditRunStatus,
     CalculationAuditRecord,
     ChurnStateSnapshot,
+    IdempotencyConflictError,
     InputSnapshotRecord,
     PersistenceValidationError,
     PortfolioSnapshotRecord,
@@ -306,6 +311,71 @@ def test_postgres16_migrations_constraints_savepoints_and_api_audit() -> None:
             assert row_count == 1
     finally:
         race_engine.dispose()
+
+    # Verify live Postgres 16 transactional filing-batch persistence, replay, and atomic rollback
+    batch_ok = parse_point_in_time_filings_csv(
+        "entity_id,period_end,statement_basis,available_as_of,restatement_sequence,revenue\n"
+        "PG_ENT1,2026-03-31,CONSOLIDATED,2026-04-20,0,5000.0\n"
+        "PG_ENT2,2026-03-31,CONSOLIDATED,2026-04-21,0,6000.0\n"
+    )
+    batch_partial_dup = parse_point_in_time_filings_csv(
+        "entity_id,period_end,statement_basis,available_as_of,restatement_sequence,revenue\n"
+        "PG_ENT_ROLLBACK,2026-03-31,CONSOLIDATED,2026-04-25,0,7000.0\n"
+        "PG_ENT2,2026-03-31,CONSOLIDATED,2026-04-21,0,6000.0\n"
+    )
+    batch_engine = create_db_engine(_PG_URL, pool_size=6, max_overflow=4)
+    batch_sf = create_session_factory(batch_engine)
+    try:
+        def _pg_batch_worker(_idx: int) -> tuple[str, bool, int]:
+            with SqlAlchemyUnitOfWork(batch_sf) as uow:
+                res = persist_filing_batch(
+                    uow,
+                    tenant_id="pg-ingest-tenant",
+                    batch=batch_ok,
+                    idempotency_key="pg-batch-key-1",
+                )
+                uow.commit()
+                return (res.audit_record.audit_id, res.replayed, res.snapshots_persisted)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            batch_results = list(pool.map(_pg_batch_worker, range(4)))
+        assert len({r[0] for r in batch_results}) == 1
+        assert sum(1 for r in batch_results if not r[1] and r[2] == 2) == 1
+        assert sum(1 for r in batch_results if r[1] and r[2] == 0) == 3
+
+        with pytest.raises(IdempotencyConflictError):
+            with SqlAlchemyUnitOfWork(batch_sf) as uow:
+                persist_filing_batch(
+                    uow,
+                    tenant_id="pg-ingest-tenant",
+                    batch=batch_partial_dup,
+                    idempotency_key="pg-batch-key-1",
+                )
+
+        with pytest.raises(PersistenceValidationError):
+            with SqlAlchemyUnitOfWork(batch_sf) as uow:
+                persist_filing_batch(
+                    uow,
+                    tenant_id="pg-ingest-tenant",
+                    batch=batch_partial_dup,
+                    idempotency_key="pg-batch-key-partial-dup",
+                )
+                uow.commit()
+
+        with SqlAlchemyUnitOfWork(batch_sf) as uow:
+            assert (
+                uow.input_snapshots.resolve_point_in_time(
+                    tenant_id="pg-ingest-tenant",
+                    entity_id="PG_ENT_ROLLBACK",
+                    source_domain="fundamental_filing",
+                    period_end=date(2026, 3, 31),
+                    statement_basis="CONSOLIDATED",
+                    as_of_date=date(2026, 5, 1),
+                )
+                is None
+            )
+    finally:
+        batch_engine.dispose()
 
     # Verify PostgreSQL statement_timeout option actually aborts long-running queries cleanly
     timeout_engine = create_db_engine(_PG_URL, statement_timeout_ms=150)
