@@ -113,3 +113,21 @@ def test_preflight_cli_json_and_exit_codes(
     assert rc_fail == 1
     assert out_fail["overall_status"] == "FAIL"
     get_settings.cache_clear()
+
+
+def test_preflight_oidc_jwks_missing_host_and_gold_onnx_runtime_status() -> None:
+    s = Settings(
+        ENVIRONMENT="production",
+        DEBUG=False,
+        AUTH_ENFORCEMENT_MODE="required",
+        OIDC_ISSUER="https://issuer.example",
+        OIDC_AUDIENCE="wealthvault-api",
+        OIDC_JWKS_URL="https:///missing-host/jwks.json",
+        TRUSTED_HOSTS=["api.example.com"],
+        ALLOWED_ORIGINS=["https://app.example.com"],
+    )
+    report = run_preflight_checks(s, check_db=False)
+    by_name = {c.name: c for c in report.checks}
+    assert by_name["oidc_configuration"].status == "FAIL"
+    assert "hostname" in by_name["oidc_configuration"].detail
+    assert by_name["gold_onnx_runtime"].status in {"PASS", "WARN"}

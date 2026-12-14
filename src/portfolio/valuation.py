@@ -370,6 +370,23 @@ def _evaluate_performance(
     notes: list[str] = []
 
     for prev_v, curr_v, curr_flow in zip(norm_vals[:-1], norm_vals[1:], norm_flows[1:]):
+        if prev_v <= 0.0:
+            issues.append(
+                PortfolioDataIssue(
+                    code="NON_POSITIVE_SNAPSHOT_VALUE",
+                    status=ValidityStatus.INVALID_INPUT,
+                    message="Normalized previous snapshot value underflowed or became <= 0.0; return sequence is invalid.",
+                )
+            )
+            return (
+                PerformanceSummary(
+                    snapshot_count=len(ordered),
+                    used_external_flow_adjustment=used_flows,
+                    status=ValidityStatus.INVALID_INPUT,
+                    notes=["Normalized snapshot value underflowed or became non-positive."],
+                ),
+                issues,
+            )
         r_t = (curr_v - curr_flow - prev_v) / prev_v
         if r_t < -1.0:
             issues.append(

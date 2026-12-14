@@ -281,3 +281,42 @@ def test_crores_scale_invariant_discrepancy_and_cost_basis_mismatch() -> None:
     assert "HOLDING_VALUATION_DISCREPANCY" in codes
     assert "COST_BASIS_DISCREPANCY" in codes
     assert res.holdings[0].pnl_status == ValidityStatus.OUTLIER_REVIEW
+
+
+def test_sector_caps_duplicate_trimmed_keys_and_subnormal_snapshot_underflow() -> None:
+    from src.portfolio.schemas import PortfolioConstructionConfig
+
+    with pytest.raises(ValidationError, match="Duplicate"):
+        PortfolioConstructionConfig(sector_caps={"Tech": 0.4, " Tech ": 0.3})
+
+    req = PortfolioValuationRequest(
+        portfolio_id="subnormal-underflow",
+        valuation_date=date(2025, 1, 2),
+        output_unit_scale=UnitScale.CRORES,
+        holdings=[
+            HoldingPositionInput(
+                holding_id="TCS",
+                asset_type=AssetType.STOCK,
+                asset_class=AssetClass.EQUITY,
+                quantity=1.0,
+                current_price=100.0,
+                cost_basis_price=100.0,
+            )
+        ],
+        historical_snapshots=[
+            PortfolioSnapshotPoint(
+                snapshot_date=date(2025, 1, 1),
+                total_value=1e-317,
+                unit_scale=UnitScale.RUPEES,
+            ),
+            PortfolioSnapshotPoint(
+                snapshot_date=date(2025, 1, 2),
+                total_value=100.0,
+                unit_scale=UnitScale.RUPEES,
+            ),
+        ],
+    )
+    res = evaluate_portfolio(req)
+    assert res.performance is not None
+    assert res.performance.status == ValidityStatus.INVALID_INPUT
+    assert any(i.code == "NON_POSITIVE_SNAPSHOT_VALUE" for i in res.issues)

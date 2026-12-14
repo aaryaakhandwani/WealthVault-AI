@@ -136,6 +136,8 @@ class PortfolioConstructionConfig(_StrictModel):
             clean_sec = sec.strip()
             if not clean_sec:
                 raise ValueError("sector_caps keys must be non-empty.")
+            if clean_sec in normalized_sectors:
+                raise ValueError(f"Duplicate sector_caps key after trimming: {clean_sec!r}.")
             if cap <= 0.0 or cap > 1.0:
                 raise ValueError(f"sector_caps[{clean_sec!r}] must lie in (0, 1], got {cap}.")
             normalized_sectors[clean_sec] = float(cap)
