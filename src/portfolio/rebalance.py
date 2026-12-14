@@ -68,8 +68,8 @@ class RebalanceProposalRequest(_StrictModel):
             )
         if self.idempotency_key is not None:
             cleaned_key = self.idempotency_key.strip()
-            if not cleaned_key:
-                raise ValueError("idempotency_key must be non-empty when supplied.")
+            if not cleaned_key or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned_key):
+                raise ValueError("idempotency_key must be a clean non-empty string when supplied.")
             self.idempotency_key = cleaned_key
 
         if self.target_weights is not None:

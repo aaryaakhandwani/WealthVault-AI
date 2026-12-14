@@ -37,6 +37,10 @@ services:
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-["http://localhost:3000","http://localhost:8000","http://127.0.0.1:8000"]}
       TRUSTED_HOSTS: ${TRUSTED_HOSTS:-[]}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-wealthvault}:${POSTGRES_PASSWORD:-wealthvault_dev}@db:5432/${POSTGRES_DB:-wealthvault}
+      DATABASE_CONNECT_TIMEOUT_SECONDS: ${DATABASE_CONNECT_TIMEOUT_SECONDS:-10}
+      DATABASE_STATEMENT_TIMEOUT_MS: ${DATABASE_STATEMENT_TIMEOUT_MS:-30000}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
       - "8000:8000"
     depends_on:

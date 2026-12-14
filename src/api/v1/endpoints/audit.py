@@ -136,11 +136,28 @@ async def list_audit_runs(
 _MAX_JSON_PAYLOAD_DEPTH = 12
 
 
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def _clean_printable_token(value: str, *, field_name: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError(f"{field_name} must be non-empty.")
+    if _has_control_chars(cleaned):
+        raise ValueError(f"{field_name} contains disallowed control characters.")
+    return cleaned
+
+
 def _validate_finite_json_value(value: Any, *, depth: int = 0) -> None:
     if depth > _MAX_JSON_PAYLOAD_DEPTH:
         raise ValueError(
             f"normalized_payload_json nesting depth cannot exceed {_MAX_JSON_PAYLOAD_DEPTH}."
         )
+    if isinstance(value, str):
+        if "\x00" in value:
+            raise ValueError("normalized_payload_json cannot contain NUL (\\x00) bytes.")
+        return
     if isinstance(value, float) and not math.isfinite(value):
         raise ValueError(
             "normalized_payload_json cannot contain non-finite floats (NaN or Infinity)."
@@ -149,6 +166,8 @@ def _validate_finite_json_value(value: Any, *, depth: int = 0) -> None:
         for k, v in value.items():
             if not isinstance(k, str):
                 raise ValueError("normalized_payload_json keys must be strings.")
+            if "\x00" in k:
+                raise ValueError("normalized_payload_json keys cannot contain NUL (\\x00) bytes.")
             _validate_finite_json_value(v, depth=depth + 1)
     elif isinstance(value, (list, tuple)):
         for item in value:
@@ -184,10 +203,7 @@ class InputSnapshotCreateRequest(BaseModel):
     @model_validator(mode="after")
     def validate_pit_and_payload(self) -> "InputSnapshotCreateRequest":
         for attr in ("entity_id", "source_domain", "statement_basis"):
-            val = getattr(self, attr).strip()
-            if not val:
-                raise ValueError(f"{attr} must be non-empty.")
-            setattr(self, attr, val)
+            setattr(self, attr, _clean_printable_token(getattr(self, attr), field_name=attr))
         if self.available_as_of < self.period_end:
             raise ValueError("available_as_of cannot predate period_end.")
         if len(self.normalized_payload_json) > 2000:
@@ -286,10 +302,15 @@ async def resolve_input_snapshot(
     cleaned_entity = entity_id.strip()
     cleaned_domain = source_domain.strip()
     cleaned_basis = statement_basis.strip()
-    if not cleaned_entity or not cleaned_domain or not cleaned_basis:
+    if (
+        not cleaned_entity
+        or not cleaned_domain
+        or not cleaned_basis
+        or any(_has_control_chars(v) for v in (cleaned_entity, cleaned_domain, cleaned_basis))
+    ):
         raise HTTPException(
             status_code=422,
-            detail="entity_id, source_domain, and statement_basis must be non-empty.",
+            detail="entity_id, source_domain, and statement_basis must be clean non-empty strings.",
         )
     rec = await run_tenant_db_operation(
         request,
@@ -359,10 +380,11 @@ class ChurnStateCreateRequest(BaseModel):
         if self.last_sell_on is not None and self.last_sell_on > self.evaluated_on:
             raise ValueError("last_sell_on cannot be after evaluated_on.")
         for attr in ("entity_id", "engine_name", "recommendation"):
-            cleaned = getattr(self, attr).strip()
-            if not cleaned:
-                raise ValueError(f"{attr} must be non-empty.")
-            setattr(self, attr, cleaned)
+            setattr(self, attr, _clean_printable_token(getattr(self, attr), field_name=attr))
+        for opt_attr in ("subject_id", "audit_id"):
+            raw_opt = getattr(self, opt_attr)
+            if raw_opt is not None:
+                setattr(self, opt_attr, _clean_printable_token(raw_opt, field_name=opt_attr))
         return self
 
 
@@ -447,10 +469,15 @@ async def get_latest_churn_state(
     """Fetch latest churn state with `evaluated_on <= as_of_date` inside caller tenant."""
     cleaned_entity = entity_id.strip()
     cleaned_engine = engine_name.strip()
-    if not cleaned_entity or not cleaned_engine:
+    if (
+        not cleaned_entity
+        or not cleaned_engine
+        or _has_control_chars(cleaned_entity)
+        or _has_control_chars(cleaned_engine)
+    ):
         raise HTTPException(
             status_code=422,
-            detail="entity_id and engine_name must be non-empty.",
+            detail="entity_id and engine_name must be clean non-empty strings.",
         )
     snap = await run_tenant_db_operation(
         request,

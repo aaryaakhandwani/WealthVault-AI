@@ -59,10 +59,49 @@ def validate_pagination_bounds(limit: Optional[int], offset: int) -> tuple[Optio
     return limit, offset
 
 
-def _require_non_empty_field(value: Any, *, field_name: str) -> str:
+def _require_non_empty_field(
+    value: Any,
+    *,
+    field_name: str,
+    max_length: Optional[int] = None,
+) -> str:
     if not isinstance(value, str) or not value.strip():
         raise PersistenceValidationError(f"{field_name} must be a non-empty string.")
-    return value.strip()
+    cleaned = value.strip()
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise PersistenceValidationError(f"{field_name} contains disallowed control characters.")
+    if max_length is not None and len(cleaned) > max_length:
+        raise PersistenceValidationError(f"{field_name} cannot exceed {max_length} characters.")
+    return cleaned
+
+
+def _require_sha256_hex(value: Any, *, field_name: str) -> str:
+    if not isinstance(value, str):
+        raise PersistenceValidationError(f"{field_name} must be a 64-character hex string.")
+    cleaned = value.strip().lower()
+    if len(cleaned) != 64 or any(ch not in "0123456789abcdef" for ch in cleaned):
+        raise PersistenceValidationError(
+            f"{field_name} must be a 64-character hexadecimal SHA-256 digest."
+        )
+    return cleaned
+
+
+def _reject_nul_in_json(value: Any, *, field_name: str) -> None:
+    if isinstance(value, str):
+        if "\x00" in value:
+            raise PersistenceValidationError(
+                f"{field_name} cannot contain NUL (\\x00) characters."
+            )
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if isinstance(k, str) and "\x00" in k:
+                raise PersistenceValidationError(
+                    f"{field_name} keys cannot contain NUL (\\x00) characters."
+                )
+            _reject_nul_in_json(v, field_name=field_name)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _reject_nul_in_json(item, field_name=field_name)
 
 
 def _require_finite_float(value: Any, *, field_name: str) -> float:
@@ -129,11 +168,49 @@ class CalculationAuditRecord:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "tenant_id", require_non_empty_tenant_id(self.tenant_id))
+        object.__setattr__(
+            self, "audit_id", _require_non_empty_field(self.audit_id, field_name="audit_id", max_length=36)
+        )
+        object.__setattr__(
+            self, "engine_name", _require_non_empty_field(self.engine_name, field_name="engine_name", max_length=64)
+        )
+        object.__setattr__(
+            self,
+            "engine_version",
+            _require_non_empty_field(self.engine_version, field_name="engine_version", max_length=64),
+        )
+        object.__setattr__(
+            self,
+            "config_version",
+            _require_non_empty_field(self.config_version, field_name="config_version", max_length=64),
+        )
+        object.__setattr__(
+            self,
+            "input_digest_sha256",
+            _require_sha256_hex(self.input_digest_sha256, field_name="input_digest_sha256"),
+        )
+        if self.request_id is not None:
+            object.__setattr__(
+                self,
+                "request_id",
+                _require_non_empty_field(self.request_id, field_name="request_id", max_length=64),
+            )
+        if self.subject_id is not None:
+            object.__setattr__(
+                self,
+                "subject_id",
+                _require_non_empty_field(self.subject_id, field_name="subject_id", max_length=128),
+            )
         if self.idempotency_key is not None:
-            cleaned_key = self.idempotency_key.strip()
-            if not cleaned_key:
-                raise PersistenceValidationError("idempotency_key cannot be empty whitespace.")
-            object.__setattr__(self, "idempotency_key", cleaned_key)
+            object.__setattr__(
+                self,
+                "idempotency_key",
+                _require_non_empty_field(
+                    self.idempotency_key, field_name="idempotency_key", max_length=128
+                ),
+            )
+        _reject_nul_in_json(self.outputs_json, field_name="outputs_json")
+        compute_canonical_payload_digest(self.outputs_json)
 
 
 @dataclass(frozen=True)
@@ -153,23 +230,39 @@ class ChurnStateSnapshot:
     def __post_init__(self) -> None:
         object.__setattr__(self, "tenant_id", require_non_empty_tenant_id(self.tenant_id))
         object.__setattr__(
-            self, "entity_id", _require_non_empty_field(self.entity_id, field_name="entity_id")
+            self,
+            "entity_id",
+            _require_non_empty_field(self.entity_id, field_name="entity_id", max_length=64),
         )
         object.__setattr__(
             self,
             "engine_name",
-            _require_non_empty_field(self.engine_name, field_name="engine_name"),
+            _require_non_empty_field(self.engine_name, field_name="engine_name", max_length=64),
         )
         object.__setattr__(
             self,
             "recommendation",
-            _require_non_empty_field(self.recommendation, field_name="recommendation"),
+            _require_non_empty_field(
+                self.recommendation, field_name="recommendation", max_length=32
+            ),
         )
         object.__setattr__(
             self,
             "decision_score",
             _require_finite_float(self.decision_score, field_name="decision_score"),
         )
+        if self.subject_id is not None:
+            object.__setattr__(
+                self,
+                "subject_id",
+                _require_non_empty_field(self.subject_id, field_name="subject_id", max_length=128),
+            )
+        if self.audit_id is not None:
+            object.__setattr__(
+                self,
+                "audit_id",
+                _require_non_empty_field(self.audit_id, field_name="audit_id", max_length=36),
+            )
         if self.last_sell_on is not None and self.last_sell_on > self.evaluated_on:
             raise PersistenceValidationError("last_sell_on cannot be after evaluated_on.")
 
@@ -193,17 +286,28 @@ class InputSnapshotRecord:
     def __post_init__(self) -> None:
         object.__setattr__(self, "tenant_id", require_non_empty_tenant_id(self.tenant_id))
         object.__setattr__(
-            self, "entity_id", _require_non_empty_field(self.entity_id, field_name="entity_id")
+            self,
+            "snapshot_id",
+            _require_non_empty_field(self.snapshot_id, field_name="snapshot_id", max_length=36),
+        )
+        object.__setattr__(
+            self,
+            "entity_id",
+            _require_non_empty_field(self.entity_id, field_name="entity_id", max_length=64),
         )
         object.__setattr__(
             self,
             "source_domain",
-            _require_non_empty_field(self.source_domain, field_name="source_domain"),
+            _require_non_empty_field(
+                self.source_domain, field_name="source_domain", max_length=64
+            ),
         )
         object.__setattr__(
             self,
             "statement_basis",
-            _require_non_empty_field(self.statement_basis, field_name="statement_basis"),
+            _require_non_empty_field(
+                self.statement_basis, field_name="statement_basis", max_length=32
+            ),
         )
         if not isinstance(self.period_end, date) or isinstance(self.period_end, datetime):
             raise PersistenceValidationError("period_end must be a date.")
@@ -213,14 +317,12 @@ class InputSnapshotRecord:
             raise PersistenceValidationError("restatement_sequence must be non-negative.")
         if self.available_as_of < self.period_end:
             raise PersistenceValidationError("available_as_of cannot predate period_end.")
-        if not isinstance(self.payload_digest_sha256, str):
-            raise PersistenceValidationError("payload_digest_sha256 must be a 64-hex SHA-256 string.")
-        cleaned_digest = self.payload_digest_sha256.strip().lower()
-        if len(cleaned_digest) != 64 or any(ch not in "0123456789abcdef" for ch in cleaned_digest):
-            raise PersistenceValidationError(
-                "payload_digest_sha256 must be a 64-character hexadecimal SHA-256 digest."
-            )
-        object.__setattr__(self, "payload_digest_sha256", cleaned_digest)
+        object.__setattr__(
+            self,
+            "payload_digest_sha256",
+            _require_sha256_hex(self.payload_digest_sha256, field_name="payload_digest_sha256"),
+        )
+        _reject_nul_in_json(self.normalized_payload_json, field_name="normalized_payload_json")
         compute_canonical_payload_digest(self.normalized_payload_json)
 
 
@@ -242,9 +344,22 @@ class PortfolioSnapshotRecord:
         object.__setattr__(self, "tenant_id", require_non_empty_tenant_id(self.tenant_id))
         object.__setattr__(
             self,
-            "portfolio_id",
-            _require_non_empty_field(self.portfolio_id, field_name="portfolio_id"),
+            "portfolio_snapshot_id",
+            _require_non_empty_field(
+                self.portfolio_snapshot_id, field_name="portfolio_snapshot_id", max_length=36
+            ),
         )
+        object.__setattr__(
+            self,
+            "portfolio_id",
+            _require_non_empty_field(self.portfolio_id, field_name="portfolio_id", max_length=64),
+        )
+        if self.audit_id is not None:
+            object.__setattr__(
+                self,
+                "audit_id",
+                _require_non_empty_field(self.audit_id, field_name="audit_id", max_length=36),
+            )
         total = _require_finite_float(self.total_value_inr, field_name="total_value_inr")
         if total < 0.0:
             raise PersistenceValidationError("total_value_inr cannot be negative.")
