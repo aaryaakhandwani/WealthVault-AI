@@ -94,12 +94,18 @@ def _canonicalize_for_json(value: Any) -> Any:
 def compute_canonical_payload_digest(payload: Any) -> str:
     """Compute a deterministic lowercase SHA-256 hex digest for canonical payloads."""
     normalized = _canonicalize_for_json(payload)
-    encoded = json.dumps(
-        normalized,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=True,
-    ).encode("utf-8")
+    try:
+        encoded = json.dumps(
+            normalized,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise PersistenceValidationError(
+            f"Canonical payload cannot contain non-finite floats or non-JSON values: {exc}"
+        ) from exc
     return hashlib.sha256(encoded).hexdigest()
 
 
@@ -199,10 +205,23 @@ class InputSnapshotRecord:
             "statement_basis",
             _require_non_empty_field(self.statement_basis, field_name="statement_basis"),
         )
+        if not isinstance(self.period_end, date) or isinstance(self.period_end, datetime):
+            raise PersistenceValidationError("period_end must be a date.")
+        if not isinstance(self.available_as_of, date) or isinstance(self.available_as_of, datetime):
+            raise PersistenceValidationError("available_as_of must be a date.")
         if isinstance(self.restatement_sequence, bool) or self.restatement_sequence < 0:
             raise PersistenceValidationError("restatement_sequence must be non-negative.")
         if self.available_as_of < self.period_end:
             raise PersistenceValidationError("available_as_of cannot predate period_end.")
+        if not isinstance(self.payload_digest_sha256, str):
+            raise PersistenceValidationError("payload_digest_sha256 must be a 64-hex SHA-256 string.")
+        cleaned_digest = self.payload_digest_sha256.strip().lower()
+        if len(cleaned_digest) != 64 or any(ch not in "0123456789abcdef" for ch in cleaned_digest):
+            raise PersistenceValidationError(
+                "payload_digest_sha256 must be a 64-character hexadecimal SHA-256 digest."
+            )
+        object.__setattr__(self, "payload_digest_sha256", cleaned_digest)
+        compute_canonical_payload_digest(self.normalized_payload_json)
 
 
 @dataclass(frozen=True)

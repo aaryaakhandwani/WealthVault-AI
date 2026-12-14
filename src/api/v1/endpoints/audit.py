@@ -283,16 +283,24 @@ async def resolve_input_snapshot(
     _principal: AuthPrincipal = Depends(require_tenant_principal),
 ) -> InputSnapshotResponse:
     """Resolve latest restatement with `available_as_of <= as_of_date` inside caller tenant."""
+    cleaned_entity = entity_id.strip()
+    cleaned_domain = source_domain.strip()
+    cleaned_basis = statement_basis.strip()
+    if not cleaned_entity or not cleaned_domain or not cleaned_basis:
+        raise HTTPException(
+            status_code=422,
+            detail="entity_id, source_domain, and statement_basis must be non-empty.",
+        )
     rec = await run_tenant_db_operation(
         request,
         operation_name="resolve_input_snapshot",
         unavailable_detail="Audit ledger database is not configured or unavailable.",
         work=lambda uow, tenant_id: uow.input_snapshots.resolve_point_in_time(
             tenant_id=tenant_id,
-            entity_id=entity_id.strip(),
-            source_domain=source_domain.strip(),
+            entity_id=cleaned_entity,
+            source_domain=cleaned_domain,
             period_end=period_end,
-            statement_basis=statement_basis.strip(),
+            statement_basis=cleaned_basis,
             as_of_date=as_of_date,
         ),
     )
@@ -437,14 +445,21 @@ async def get_latest_churn_state(
     _principal: AuthPrincipal = Depends(require_tenant_principal),
 ) -> ChurnStateResponse:
     """Fetch latest churn state with `evaluated_on <= as_of_date` inside caller tenant."""
+    cleaned_entity = entity_id.strip()
+    cleaned_engine = engine_name.strip()
+    if not cleaned_entity or not cleaned_engine:
+        raise HTTPException(
+            status_code=422,
+            detail="entity_id and engine_name must be non-empty.",
+        )
     snap = await run_tenant_db_operation(
         request,
         operation_name="get_latest_churn_state",
         unavailable_detail="Audit ledger database is not configured or unavailable.",
         work=lambda uow, tenant_id: uow.churn_states.get_latest_state(
             tenant_id=tenant_id,
-            entity_id=entity_id.strip(),
-            engine_name=engine_name.strip(),
+            entity_id=cleaned_entity,
+            engine_name=cleaned_engine,
             as_of_date=as_of_date,
         ),
     )
