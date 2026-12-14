@@ -30,6 +30,31 @@ class _BodyTooLargeError(Exception):
     """Internal signal raised when streamed HTTP request body exceeds limit."""
 
 
+def _resolve_request_id(request: Request) -> str:
+    """Return existing request_id from request.state or derive/sanitize one cleanly."""
+    existing = getattr(request.state, "request_id", None)
+    if isinstance(existing, str) and existing:
+        return existing
+    incoming_id = request.headers.get("X-Request-ID", "").strip()
+    request_id = incoming_id if _SAFE_REQUEST_ID_RE.match(incoming_id) else str(uuid.uuid4())
+    request.state.request_id = request_id
+    return request_id
+
+
+def _security_headers(request_id: str, *, include_no_store: bool) -> dict[str, str]:
+    """Build standard security, request correlation, and optional Cache-Control headers."""
+    headers = {
+        "X-Request-ID": request_id,
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
+        "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
+    }
+    if include_no_store:
+        headers["Cache-Control"] = "no-store"
+    return headers
+
+
 def _sanitize_validation_payload(value: Any) -> Any:
     """Replace non-finite floats in Pydantic errors so Starlette JSON rendering returns 422 instead of 500."""
     if isinstance(value, float) and not math.isfinite(value):
@@ -111,6 +136,7 @@ def create_app(
         openapi_url="/openapi.json" if expose_docs else None,
         lifespan=lifespan,
     )
+    app.state.settings = settings
     app.state.auth_enforcement_mode = settings.AUTH_ENFORCEMENT_MODE
     app.state.auth_verifier = resolved_verifier
     app.state.db_engine = resolved_engine
@@ -143,24 +169,20 @@ def create_app(
     @app.middleware("http")
     async def request_guard_and_headers(request: Request, call_next):  # type: ignore[no-untyped-def]
         start = time.perf_counter()
-        incoming_id = request.headers.get("X-Request-ID", "").strip()
-        request_id = (
-            incoming_id
-            if _SAFE_REQUEST_ID_RE.match(incoming_id)
-            else str(uuid.uuid4())
-        )
-        request.state.request_id = request_id
+        request_id = _resolve_request_id(request)
 
         max_bytes = settings.MAX_REQUEST_BODY_BYTES
         content_length_raw = request.headers.get("Content-Length")
         if content_length_raw is not None:
             try:
                 content_length = int(content_length_raw)
+                if content_length < 0:
+                    raise ValueError("negative")
             except ValueError:
                 return JSONResponse(
                     status_code=400,
                     content={"detail": "Invalid Content-Length header.", "request_id": request_id},
-                    headers={"X-Request-ID": request_id},
+                    headers=_security_headers(request_id, include_no_store=True),
                 )
             if content_length > max_bytes:
                 return JSONResponse(
@@ -169,7 +191,7 @@ def create_app(
                         "detail": f"Request payload exceeds {max_bytes} byte limit.",
                         "request_id": request_id,
                     },
-                    headers={"X-Request-ID": request_id},
+                    headers=_security_headers(request_id, include_no_store=True),
                 )
 
         received = 0
@@ -215,13 +237,13 @@ def create_app(
         except Exception:
             raise
 
-        response.headers["X-Request-ID"] = request_id
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
-        if request.url.path.startswith(settings.API_V1_STR):
-            response.headers["Cache-Control"] = "no-store"
+        include_no_store = (
+            response.status_code >= 400 or request.url.path.startswith(settings.API_V1_STR)
+        )
+        for header_name, header_val in _security_headers(
+            request_id, include_no_store=include_no_store
+        ).items():
+            response.headers[header_name] = header_val
 
         duration_ms = round((time.perf_counter() - start) * 1000.0, 2)
         principal = getattr(request.state, "principal", None)
@@ -250,19 +272,24 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def sanitized_validation_exception_handler(
-        _request: Request, exc: RequestValidationError
+        request: Request, exc: RequestValidationError
     ) -> JSONResponse:
+        request_id = _resolve_request_id(request)
         safe_errors = _sanitize_validation_payload(
             jsonable_encoder(
                 exc.errors(),
                 custom_encoder={float: lambda v: str(v) if not math.isfinite(v) else v},
             )
         )
-        return JSONResponse(status_code=422, content={"detail": safe_errors})
+        return JSONResponse(
+            status_code=422,
+            content={"detail": safe_errors},
+            headers=_security_headers(request_id, include_no_store=True),
+        )
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-        request_id = getattr(request.state, "request_id", str(uuid.uuid4()))
+        request_id = _resolve_request_id(request)
         logger.exception(
             "unhandled_exception type=%s path=%s request_id=%s",
             type(exc).__name__,
@@ -277,13 +304,7 @@ def create_app(
         return JSONResponse(
             status_code=500,
             content={"detail": "Internal server error.", "request_id": request_id},
-            headers={
-                "X-Request-ID": request_id,
-                "X-Content-Type-Options": "nosniff",
-                "X-Frame-Options": "DENY",
-                "Referrer-Policy": "no-referrer",
-                "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
-            },
+            headers=_security_headers(request_id, include_no_store=True),
         )
 
     # Top-level health/readiness probes remain unauthenticated for infra probes: GET /health, GET /ready

@@ -31,6 +31,14 @@ class ReadinessResponse(BaseModel):
     timestamp: datetime
 
 
+def get_app_settings(request: Request) -> Settings:
+    """Return the Settings bound to the FastAPI app instance, falling back to cached defaults."""
+    app_settings = getattr(getattr(request.app, "state", None), "settings", None)
+    if isinstance(app_settings, Settings):
+        return app_settings
+    return get_settings()
+
+
 @router.get(
     "/health",
     response_model=HealthResponse,
@@ -38,7 +46,7 @@ class ReadinessResponse(BaseModel):
     description="Returns the current operational status, environment, and version of the API.",
     tags=["System"],
 )
-async def get_health(settings: Settings = Depends(get_settings)) -> HealthResponse:
+async def get_health(settings: Settings = Depends(get_app_settings)) -> HealthResponse:
     """Return application health information."""
     return HealthResponse(
         status="ok",
@@ -61,7 +69,7 @@ async def get_health(settings: Settings = Depends(get_settings)) -> HealthRespon
 )
 async def get_readiness(
     request: Request,
-    settings: Settings = Depends(get_settings),
+    settings: Settings = Depends(get_app_settings),
 ) -> JSONResponse:
     """Return readiness status, probing database connectivity when `db_engine` is configured."""
     route_count = len(getattr(request.app, "routes", ()))
