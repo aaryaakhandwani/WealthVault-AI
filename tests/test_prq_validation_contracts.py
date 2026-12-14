@@ -288,3 +288,41 @@ def test_vault_aad_and_filename_sanitization() -> None:
 
     with pytest.raises(VaultContractError, match="control characters"):
         sanitize_content_disposition_filename("bad\r\nheader.pdf")
+
+
+def test_prq04_artifact_path_and_gold_regime_input_validation() -> None:
+    from pydantic import ValidationError
+
+    from src.recommendations.artifacts import GoldModelArtifactManifest
+    from src.recommendations.schemas import GoldModelQualityInput
+
+    base_manifest = {
+        "schema_version": "1.0.0",
+        "model_version": "gold-v1",
+        "trained_at_utc": "2026-12-01T00:00:00Z",
+        "model_sha256": "a" * 64,
+        "onnx_size_bytes": 128,
+        "feature_names": ["f1"],
+        "scaler": {"mean": [0.0], "scale": [1.0]},
+    }
+    for bad_path in (r"\escape\gold.onnx", "C:gold.onnx", "models/../gold.onnx"):
+        with pytest.raises(ValidationError):
+            GoldModelArtifactManifest(**base_manifest, onnx_relative_path=bad_path)
+
+    with pytest.raises(ValidationError, match="Duplicate"):
+        GoldModelQualityInput(
+            current_macro_regime_key="regime_a",
+            training_regime_counts={"regime_a": 100, " regime_a ": 50},
+        )
+
+    with pytest.raises(ValidationError, match="clean non-empty string"):
+        GoldModelQualityInput(
+            current_macro_regime_key="regime\n_a",
+            training_regime_counts={"regime_a": 100},
+        )
+
+    with pytest.raises(ValidationError, match="clean non-empty string"):
+        GoldModelQualityInput(
+            current_macro_regime_key="regime_a",
+            training_regime_counts={"regime\t_a": 100},
+        )

@@ -119,15 +119,19 @@ class GoldModelQualityInput(_StrictModel):
     def validate_counts(self) -> "GoldModelQualityInput":
         if self.current_macro_regime_key is not None:
             stripped_key = self.current_macro_regime_key.strip()
-            if not stripped_key:
-                raise ValueError("current_macro_regime_key cannot be blank.")
+            if not stripped_key or any(ord(ch) < 32 or ord(ch) == 127 for ch in stripped_key):
+                raise ValueError("current_macro_regime_key must be a clean non-empty string.")
             self.current_macro_regime_key = stripped_key
         if self.training_regime_counts is not None:
             normalized_counts: dict[str, int] = {}
             for k, count in self.training_regime_counts.items():
                 clean_k = k.strip()
-                if not clean_k:
-                    raise ValueError("training_regime_counts keys must be non-empty.")
+                if not clean_k or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean_k):
+                    raise ValueError("training_regime_counts keys must be clean non-empty strings.")
+                if clean_k in normalized_counts:
+                    raise ValueError(
+                        f"Duplicate training_regime_counts key after trimming: {clean_k!r}."
+                    )
                 if isinstance(count, bool) or count < 0:
                     raise ValueError("training_regime_counts values must be non-negative integers.")
                 normalized_counts[clean_k] = int(count)

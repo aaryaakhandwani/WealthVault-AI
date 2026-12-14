@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Literal, Optional, Protocol, Sequence, runtime_checkable
 
 from pydantic import Field, model_validator
@@ -128,12 +128,20 @@ class GoldModelArtifactManifest(_StrictModel):
         raw_path = _validate_non_empty_str(
             self.onnx_relative_path, field_name="onnx_relative_path"
         )
-        candidate = Path(raw_path)
-        if candidate.is_absolute() or ".." in candidate.parts:
+        posix_path = PurePosixPath(raw_path.replace("\\", "/"))
+        win_path = PureWindowsPath(raw_path)
+        if (
+            raw_path.startswith(("/", "\\"))
+            or ":" in raw_path
+            or posix_path.is_absolute()
+            or win_path.is_absolute()
+            or ".." in posix_path.parts
+            or ".." in win_path.parts
+        ):
             raise ValueError(
-                "onnx_relative_path must be a relative path inside allowed_base_dir without '..'."
+                "onnx_relative_path must be a relative path inside allowed_base_dir without '..' or drive/root prefixes."
             )
-        if candidate.suffix.lower() != ".onnx":
+        if posix_path.suffix.lower() != ".onnx":
             raise ValueError("onnx_relative_path must reference an '.onnx' model artifact.")
         object.__setattr__(self, "onnx_relative_path", raw_path)
 

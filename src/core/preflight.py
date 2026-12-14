@@ -8,11 +8,13 @@ Never modifies database schema or fabricates missing infrastructure credentials.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal, Optional
+from urllib.parse import urlparse
 
 from alembic.config import Config as AlembicConfig
 from alembic.runtime.migration import MigrationContext
@@ -89,6 +91,15 @@ def run_preflight_checks(
                     status="FAIL",
                     detail=f"Production OIDC settings incomplete; missing {missing_oidc}.",
                     remediation="Set OIDC_ISSUER, OIDC_AUDIENCE, and HTTPS OIDC_JWKS_URL (PRQ-01).",
+                )
+            )
+        elif not urlparse(settings.OIDC_JWKS_URL or "").netloc:
+            checks.append(
+                PreflightCheckItem(
+                    name="oidc_configuration",
+                    status="FAIL",
+                    detail="OIDC_JWKS_URL is missing a valid HTTPS hostname.",
+                    remediation="Provide a full HTTPS JWKS URL including host (PRQ-01).",
                 )
             )
         else:
@@ -270,6 +281,25 @@ def run_preflight_checks(
                         )
         finally:
             engine.dispose()
+
+    # 4. PRQ-04 runtime dependency check (read-only)
+    if importlib.util.find_spec("onnxruntime") is None:
+        checks.append(
+            PreflightCheckItem(
+                name="gold_onnx_runtime",
+                status="WARN",
+                detail="onnxruntime is not installed; Gold LSTM ONNX inference remains gated (PRQ-04).",
+                remediation="Install onnxruntime and provision verified .onnx weights + GoldScalerArtifact once PRQ-04 is ready; Block 1 & Block 5 remain explicit caller inputs.",
+            )
+        )
+    else:
+        checks.append(
+            PreflightCheckItem(
+                name="gold_onnx_runtime",
+                status="PASS",
+                detail="onnxruntime package detected; artifact bundle verification ready once manifest & weights are supplied (PRQ-04).",
+            )
+        )
 
     statuses = {c.status for c in checks}
     overall: Literal["PASS", "WARN", "FAIL"] = (
