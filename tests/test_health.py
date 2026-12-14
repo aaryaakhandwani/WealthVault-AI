@@ -57,3 +57,45 @@ def test_readiness_and_request_id_middleware(client):
     assert res_v1.json()["status"] == "ready"
     assert res_v1.headers["X-Request-ID"] != "invalid\r\nid"
     assert len(res_v1.headers["X-Request-ID"]) >= 16
+
+
+def test_health_and_readiness_bind_settings_override() -> None:
+    """Verify /health and /ready report per-app settings_override instead of global cached defaults."""
+    from src.core.config import Settings
+    from src.core.security import AuthPrincipal
+    from src.main import create_app
+
+    class _ProdVerifier:
+        async def verify(self, _request):  # type: ignore[no-untyped-def]
+            return AuthPrincipal(
+                subject="probe-user",
+                auth_mechanism="oidc_jwt",
+                is_authenticated=True,
+            )
+
+    app_staging = create_app(
+        settings_override=Settings(
+            ENVIRONMENT="staging",
+            VERSION="2.4.0-staging",
+        )
+    )
+    app_prod = create_app(
+        settings_override=Settings(
+            ENVIRONMENT="production",
+            VERSION="3.1.0-prod",
+            AUTH_ENFORCEMENT_MODE="required",
+        ),
+        auth_verifier=_ProdVerifier(),
+    )
+
+    with TestClient(app_staging) as c_staging, TestClient(app_prod) as c_prod:
+        for path in ("/health", "/ready", "/api/v1/health", "/api/v1/ready"):
+            r_staging = c_staging.get(path)
+            assert r_staging.status_code == 200
+            assert r_staging.json()["environment"] == "staging"
+            assert r_staging.json()["version"] == "2.4.0-staging"
+
+            r_prod = c_prod.get(path)
+            assert r_prod.status_code == 200
+            assert r_prod.json()["environment"] == "production"
+            assert r_prod.json()["version"] == "3.1.0-prod"

@@ -207,3 +207,111 @@ def test_schema_resource_bounds_reject_oversized_collections() -> None:
             },
         )
         assert fin_res.status_code == 422
+
+
+def _assert_error_security_headers(
+    response,
+    *,
+    expected_request_id: str | None = None,
+) -> None:
+    req_ids = response.headers.get_list("x-request-id")
+    assert len(req_ids) == 1
+    if expected_request_id is not None:
+        assert req_ids[0] == expected_request_id
+    else:
+        assert len(req_ids[0]) >= 16
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["X-Frame-Options"] == "DENY"
+    assert response.headers["Referrer-Policy"] == "no-referrer"
+    assert response.headers["Permissions-Policy"] == "geolocation=(), microphone=(), camera=()"
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_security_header_and_request_id_parity_across_early_400_413_422_and_500() -> None:
+    """Verify early 400/413, TrustedHost 400, 422 RequestValidationError, and 500 share full security headers."""
+    app = create_app(
+        settings_override=Settings(
+            TRUSTED_HOSTS=["api.wealthvault.example"],
+            MAX_REQUEST_BODY_BYTES=1024,
+        )
+    )
+    faulty = APIRouter()
+
+    @faulty.get("/__boom_headers")
+    def _boom() -> dict[str, str]:
+        raise RuntimeError("boom")
+
+    app.include_router(faulty)
+
+    # 1. TrustedHostMiddleware 400
+    with TestClient(app, base_url="http://evil.attacker.example") as bad_host_client:
+        res_host = bad_host_client.get("/health", headers={"X-Request-ID": "trace-host-400"})
+        assert res_host.status_code == 400
+        _assert_error_security_headers(res_host, expected_request_id="trace-host-400")
+
+    with TestClient(app, base_url="http://api.wealthvault.example", raise_server_exceptions=False) as client:
+        # 2. Early middleware 400 on malformed & negative Content-Length (even outside /api/v1)
+        for bad_len in ("not-an-int", "-5"):
+            res_400 = client.post(
+                "/health",
+                content=b"{}",
+                headers={
+                    "Content-Length": bad_len,
+                    "X-Request-ID": "trace-early-400",
+                },
+            )
+            assert res_400.status_code == 400
+            assert res_400.json()["request_id"] == "trace-early-400"
+            _assert_error_security_headers(res_400, expected_request_id="trace-early-400")
+
+        # 3. Early middleware 413 on declared Content-Length > MAX_REQUEST_BODY_BYTES
+        res_413_early = client.post(
+            "/health",
+            content=b"{}",
+            headers={
+                "Content-Length": "4096",
+                "X-Request-ID": "trace-early-413",
+            },
+        )
+        assert res_413_early.status_code == 413
+        assert res_413_early.json()["request_id"] == "trace-early-413"
+        _assert_error_security_headers(res_413_early, expected_request_id="trace-early-413")
+
+        # 4. Streamed 413 via _BodyTooLargeError (exceeds MAX_REQUEST_BODY_BYTES)
+        res_413_stream = client.post(
+            "/api/v1/recommendations/gold",
+            content=b"{" + b" " * 2048 + b"}",
+            headers={
+                "Content-Type": "application/json",
+                "X-Request-ID": "trace-stream-413",
+            },
+        )
+        assert res_413_stream.status_code == 413
+        assert res_413_stream.json()["request_id"] == "trace-stream-413"
+        _assert_error_security_headers(res_413_stream, expected_request_id="trace-stream-413")
+
+        # 5. RequestValidationError 422 preserves standard {"detail": ...} body + single X-Request-ID + security headers
+        res_422 = client.post(
+            "/api/v1/recommendations/gold",
+            json={},
+            headers={"X-Request-ID": "trace-val-422"},
+        )
+        assert res_422.status_code == 422
+        assert isinstance(res_422.json()["detail"], list)
+        _assert_error_security_headers(res_422, expected_request_id="trace-val-422")
+
+        # Invalid incoming X-Request-ID on 422 is replaced cleanly once (no double IDs)
+        res_422_bad_id = client.post(
+            "/api/v1/recommendations/gold",
+            json={},
+            headers={"X-Request-ID": "bad\nid"},
+        )
+        assert res_422_bad_id.status_code == 422
+        _assert_error_security_headers(res_422_bad_id)
+        assert res_422_bad_id.headers["X-Request-ID"] != "bad\nid"
+
+        # 6. Unhandled 500 includes Cache-Control: no-store + security headers + matching single request_id
+        res_500 = client.get("/__boom_headers", headers={"X-Request-ID": "trace-boom-500"})
+        assert res_500.status_code == 500
+        assert res_500.json()["request_id"] == "trace-boom-500"
+        _assert_error_security_headers(res_500, expected_request_id="trace-boom-500")
