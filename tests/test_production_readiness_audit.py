@@ -252,19 +252,18 @@ def test_nul_and_control_characters_fail_cleanly_at_api_and_persistence_boundari
 
 
 def test_production_config_rejects_partial_oidc_and_control_characters() -> None:
-    """Production Settings fails closed on partial OIDC settings or control characters."""
-    with pytest.raises(ValidationError, match="Partial OIDC configuration in production"):
-        Settings(
-            ENVIRONMENT="production",
-            DEBUG=False,
-            AUTH_ENFORCEMENT_MODE="required",
-            OIDC_ISSUER="https://auth.example.com/",
-        )
-
+    """create_app fails closed on partial OIDC settings and Settings rejects control characters."""
+    partial_settings = Settings(
+        ENVIRONMENT="development",
+        OIDC_ISSUER="https://auth.example.com/",
+    )
     # Non-production retains preflight visibility for partial OIDC
-    dev_partial = Settings(ENVIRONMENT="development", OIDC_ISSUER="https://auth.example.com/")
-    rep = run_preflight_checks(dev_partial, check_db=False)
+    rep = run_preflight_checks(partial_settings, check_db=False)
     assert rep.overall_status == "FAIL"
+
+    # Booting create_app without explicit auth_verifier rejects partial OIDC rather than silently disabling auth
+    with pytest.raises(ValueError, match="Incomplete OIDC configuration"):
+        create_app(settings_override=partial_settings)
 
     with pytest.raises(ValidationError, match="control characters"):
         Settings(ALLOWED_ORIGINS=["https://app.example.com\n"])

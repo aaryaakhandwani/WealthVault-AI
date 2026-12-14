@@ -75,6 +75,18 @@ def create_app(
     settings = settings_override or get_settings()
     configure_logging(log_format=settings.LOG_FORMAT, log_level=settings.LOG_LEVEL)
     resolved_verifier = auth_verifier
+    if resolved_verifier is None:
+        oidc_fields = {
+            "OIDC_ISSUER": settings.OIDC_ISSUER,
+            "OIDC_AUDIENCE": settings.OIDC_AUDIENCE,
+            "OIDC_JWKS_URL": settings.OIDC_JWKS_URL,
+        }
+        if any(oidc_fields.values()) and not all(oidc_fields.values()):
+            missing = [k for k, v in oidc_fields.items() if not v]
+            raise ValueError(
+                f"Incomplete OIDC configuration: missing {missing}. Supply OIDC_ISSUER, "
+                "OIDC_AUDIENCE, and OIDC_JWKS_URL together."
+            )
     if (
         resolved_verifier is None
         and settings.OIDC_ISSUER

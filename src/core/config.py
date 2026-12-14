@@ -157,12 +157,6 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "OIDC_JWKS_URL must use https:// when ENVIRONMENT=production."
                 )
-            oidc_values = (self.OIDC_ISSUER, self.OIDC_AUDIENCE, self.OIDC_JWKS_URL)
-            if any(oidc_values) and not all(oidc_values):
-                raise ValueError(
-                    "Partial OIDC configuration in production is not permitted; set OIDC_ISSUER, "
-                    "OIDC_AUDIENCE, and OIDC_JWKS_URL together."
-                )
             if self.DATABASE_URL is not None and self.DATABASE_URL.lower().startswith("sqlite"):
                 raise ValueError(
                     "SQLite DATABASE_URL is not permitted in production; use PostgreSQL."
