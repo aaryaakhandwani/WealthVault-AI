@@ -34,6 +34,7 @@ from src.core.persistence import (
 )
 from src.core.security import AuthPrincipal
 from src.db import SqlAlchemyUnitOfWork, create_db_engine, create_session_factory
+from src.db.models import Base
 from src.liquidation.enums import AssetClass, AssetType
 from src.main import create_app
 from src.portfolio import HoldingPositionInput, PortfolioValuationRequest, RebalanceProposalRequest
@@ -63,12 +64,26 @@ def test_postgres16_migrations_constraints_savepoints_and_api_audit() -> None:
 
     engine = create_db_engine(_PG_URL)
     inspector = inspect(engine)
-    assert {
-        "input_snapshots",
-        "calculation_audit_runs",
-        "churn_state_history",
-        "portfolio_snapshots",
-    }.issubset(set(inspector.get_table_names()))
+    assert set(Base.metadata.tables.keys()).issubset(set(inspector.get_table_names()))
+    for table_name, table in Base.metadata.tables.items():
+        pg_cols = {c["name"]: c for c in inspector.get_columns(table_name)}
+        orm_cols = {c.name: c for c in table.columns}
+        assert set(pg_cols.keys()) == set(orm_cols.keys())
+        for col_name, orm_col in orm_cols.items():
+            assert bool(pg_cols[col_name]["nullable"]) == bool(orm_col.nullable)
+        pg_uqs = {
+            uq["name"]: tuple(uq["column_names"])
+            for uq in inspector.get_unique_constraints(table_name)
+        }
+        orm_uqs = {
+            c.name: tuple(col.name for col in c.columns)
+            for c in table.constraints
+            if c.__class__.__name__ == "UniqueConstraint"
+        }
+        assert pg_uqs == orm_uqs
+        pg_cks = {ck["name"] for ck in inspector.get_check_constraints(table_name)}
+        orm_cks = {c.name for c in table.constraints if c.__class__.__name__ == "CheckConstraint"}
+        assert orm_cks <= pg_cks
 
     # Verify PostgreSQL 16 enforces 0002 CHECK constraints natively
     with pytest.raises(IntegrityError):
@@ -261,6 +276,22 @@ def test_postgres16_migrations_constraints_savepoints_and_api_audit() -> None:
                 params={"entity_id": "TCS", "engine_name": "equity_scoring"},
             ).json()["decision_score"]
             == 0.88
+        )
+        # NUL bytes in JSONB payload must return 422 cleanly (never Postgres 503 DataError)
+        assert (
+            client.post(
+                "/api/v1/audit/input-snapshots",
+                headers={"X-Test-Tenant": "pg-tenant-a"},
+                json={
+                    "entity_id": "TCS",
+                    "source_domain": "FILING",
+                    "period_end": "2026-03-31",
+                    "available_as_of": "2026-04-20",
+                    "statement_basis": "CONSOLIDATED",
+                    "normalized_payload_json": {"note": "nul\x00byte"},
+                },
+            ).status_code
+            == 422
         )
 
     # Concurrent Postgres 16 savepoint recovery for idempotency & churn upsert

@@ -79,6 +79,8 @@ class Settings(BaseSettings):
     @classmethod
     def parse_string_list(cls, v: Union[str, List[str]]) -> List[str]:
         if isinstance(v, str):
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in v):
+                raise ValueError("Configuration list contains disallowed control characters.")
             stripped = v.strip()
             if not stripped:
                 return []
@@ -86,11 +88,19 @@ class Settings(BaseSettings):
                 try:
                     parsed = json.loads(stripped)
                     if isinstance(parsed, list):
+                        for item in parsed:
+                            if any(ord(ch) < 32 or ord(ch) == 127 for ch in str(item)):
+                                raise ValueError(
+                                    "Configuration list contains disallowed control characters."
+                                )
                         return [str(i).strip() for i in parsed if str(i).strip()]
                 except json.JSONDecodeError:
                     pass
             return [i.strip() for i in stripped.split(",") if i.strip()]
         if isinstance(v, list):
+            for item in v:
+                if any(ord(ch) < 32 or ord(ch) == 127 for ch in str(item)):
+                    raise ValueError("Configuration list contains disallowed control characters.")
             return [str(i).strip() for i in v if str(i).strip()]
         return []
 
@@ -105,6 +115,19 @@ class Settings(BaseSettings):
             raise ValueError("OIDC_TENANT_CLAIM and OIDC_SCOPE_CLAIM must be non-empty.")
         self.OIDC_TENANT_CLAIM = self.OIDC_TENANT_CLAIM.strip()
         self.OIDC_SCOPE_CLAIM = self.OIDC_SCOPE_CLAIM.strip()
+
+        for val in (
+            *self.ALLOWED_ORIGINS,
+            *self.TRUSTED_HOSTS,
+            self.OIDC_ISSUER,
+            self.OIDC_AUDIENCE,
+            self.OIDC_JWKS_URL,
+            self.OIDC_TENANT_CLAIM,
+            self.OIDC_SCOPE_CLAIM,
+            self.API_V1_STR,
+        ):
+            if val is not None and any(ord(ch) < 32 or ord(ch) == 127 for ch in val):
+                raise ValueError("Configuration strings cannot contain control characters.")
 
         if not self.OIDC_ALGORITHMS:
             raise ValueError("OIDC_ALGORITHMS cannot be empty.")

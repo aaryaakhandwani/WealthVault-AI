@@ -191,9 +191,23 @@ class PersistedPortfolioSnapshotCreate(_StrictModel):
     @model_validator(mode="after")
     def clean_id(self) -> "PersistedPortfolioSnapshotCreate":
         cleaned = self.portfolio_id.strip()
-        if not cleaned:
-            raise ValueError("portfolio_id must be non-empty.")
+        if not cleaned or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+            raise ValueError("portfolio_id must be a clean non-empty string.")
         self.portfolio_id = cleaned
+        if self.audit_id is not None:
+            cleaned_audit = self.audit_id.strip()
+            if not cleaned_audit or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned_audit):
+                raise ValueError("audit_id must be a clean non-empty string when provided.")
+            self.audit_id = cleaned_audit
+        cleaned_weights: dict[str, float] = {}
+        for k, v in self.target_weights_json.items():
+            ck = k.strip()
+            if not ck or any(ord(ch) < 32 or ord(ch) == 127 for ch in ck):
+                raise ValueError("target_weights_json keys must be clean non-empty strings.")
+            if ck in cleaned_weights:
+                raise ValueError(f"Duplicate target_weights_json key after trimming: {ck!r}.")
+            cleaned_weights[ck] = v
+        self.target_weights_json = cleaned_weights
         return self
 
 

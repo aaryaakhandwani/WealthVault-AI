@@ -58,6 +58,10 @@ def resolve_runtime_tenant_id(http_request: Request) -> str:
     return "default"
 
 
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
 def extract_idempotency_key(
     http_request: Request,
     *,
@@ -68,16 +72,23 @@ def extract_idempotency_key(
     header_key: Optional[str] = None
     if raw_header is not None:
         stripped = raw_header.strip()
-        if not stripped or len(stripped) > 128:
+        if not stripped or len(stripped) > 128 or _has_control_chars(stripped):
             raise HTTPException(
                 status_code=422,
-                detail="Idempotency-Key header must be 1..128 non-whitespace characters.",
+                detail="Idempotency-Key header must be 1..128 safe printable characters.",
             )
         header_key = stripped
 
     clean_body: Optional[str] = None
     if body_key is not None:
-        clean_body = body_key.strip() or None
+        stripped_body = body_key.strip()
+        if stripped_body:
+            if len(stripped_body) > 128 or _has_control_chars(stripped_body):
+                raise HTTPException(
+                    status_code=422,
+                    detail="idempotency_key must be 1..128 safe printable characters.",
+                )
+            clean_body = stripped_body
 
     if header_key is not None and clean_body is not None and header_key != clean_body:
         raise HTTPException(
