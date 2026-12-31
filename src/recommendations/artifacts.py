@@ -38,7 +38,7 @@ def _validate_non_empty_str(value: str, *, field_name: str) -> str:
     cleaned = value.strip()
     if not cleaned:
         raise ValueError(f"{field_name} must be a non-empty string.")
-    if "\x00" in cleaned or "\n" in cleaned or "\r" in cleaned:
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
         raise ValueError(f"{field_name} contains disallowed control characters.")
     return cleaned
 

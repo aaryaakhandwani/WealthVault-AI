@@ -326,3 +326,8 @@ def test_prq04_artifact_path_and_gold_regime_input_validation() -> None:
             current_macro_regime_key="regime_a",
             training_regime_counts={"regime\t_a": 100},
         )
+
+    from src.recommendations.artifacts import GoldScalerArtifact
+
+    with pytest.raises(ValidationError, match="control characters"):
+        GoldScalerArtifact(feature_names=("gold\t_close",), data_min=(0.0,), data_max=(1.0,))

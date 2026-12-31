@@ -196,3 +196,66 @@ def test_require_scopes_factory_validation_and_active_auth_enforcement() -> None
     )
     with TestClient(app) as client:
         assert client.get("/protected").status_code == 200
+
+
+def test_ingestion_adapters_reject_non_exception_types_datetime_and_control_chars() -> None:
+    from datetime import datetime
+
+    with pytest.raises(ValueError, match="BaseException"):
+        retry_with_backoff(lambda: "ok", retryable_exceptions=("not_an_exception",))  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="max_attempts"):
+        ValidatedMarketDataProvider(_FlakyMarketProvider([], []), max_attempts=0)
+
+    with pytest.raises(ValueError, match="max_attempts"):
+        ValidatedFundamentalFilingProvider(_StubFilingProvider([]), max_attempts=0)
+
+    market = ValidatedMarketDataProvider(_FlakyMarketProvider([], []))
+    with pytest.raises(IngestionValidationError, match="control characters"):
+        market.fetch_price_history("TCS\nBAD", start_date=date(2026, 4, 1), end_date=date(2026, 4, 2))
+    with pytest.raises(IngestionValidationError, match="datetime.date"):
+        market.fetch_price_history(
+            "TCS",
+            start_date=datetime(2026, 4, 1, 12, 0),
+            end_date=date(2026, 4, 2),
+        )
+
+    filings = ValidatedFundamentalFilingProvider(_StubFilingProvider([]))
+    with pytest.raises(IngestionValidationError, match="control characters"):
+        filings.fetch_filings("TCS\x00BAD", as_of_date=date(2026, 4, 2))
+    with pytest.raises(IngestionValidationError, match="datetime.date"):
+        filings.fetch_filings("TCS", as_of_date=datetime(2026, 4, 2, 9, 0))
+
+
+def test_all_api_v1_routes_fail_closed_401_without_credentials() -> None:
+    from src.core.config import Settings
+    from src.main import create_app
+
+    class _RejectMissingBearer:
+        async def verify(self, request):  # type: ignore[no-untyped-def]
+            from src.core.security import AuthenticationRequiredError
+
+            raise AuthenticationRequiredError("Missing Authorization Bearer header.")
+
+    app = create_app(
+        settings_override=Settings(AUTH_ENFORCEMENT_MODE="required"),
+        auth_verifier=_RejectMissingBearer(),
+    )
+    paths = app.openapi()["paths"]
+    assert len(paths) == 24
+
+    with TestClient(app) as client:
+        assert client.get("/health").status_code == 200
+        assert client.get("/ready").status_code == 200
+        checked = 0
+        for path, ops in paths.items():
+            if not path.startswith("/api/v1/"):
+                continue
+            sample_path = path.replace("{audit_id}", "00000000-0000-0000-0000-000000000000").replace(
+                "{portfolio_id}", "PORT_1"
+            )
+            for method in ops:
+                res = client.request(method.upper(), sample_path, json={} if method.lower() == "post" else None)
+                assert res.status_code == 401, f"{method.upper()} {sample_path} returned {res.status_code}"
+                checked += 1
+        assert checked == 22

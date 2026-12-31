@@ -30,32 +30,32 @@ This document consolidates the verified **backend-only V1 completion baseline**,
 
 > **Do not wire scope strings until the owner confirms the IdP token scope taxonomy.** All `/api/v1/*` routes currently inherit `get_current_principal` from `src/main.py`, and DB-persisted routes additionally enforce `require_tenant_principal`. `require_scopes(*scopes)` in `src/core/security.py` now rejects empty/whitespace/control-character scope names at factory time.
 
-| Method & Path | Current Auth Dependency | Tenant-Scoped | DB Required | Owner Scope Decision |
+| Method & Path | Current Auth Dependency | Tenant-Scoped | DB Required | Proposed Least-Privilege Category (PROPOSAL ONLY — `OWNER_DECISION_REQUIRED`) |
 |---|---|---|---|---|
-| `GET /health` | None (infra probe) | No | No | Public probe |
-| `GET /ready` | None (infra probe) | No | Optional (`SELECT 1`) | Public probe |
-| `GET /api/v1/health` | `get_current_principal` | No | No | `OWNER_DECISION_REQUIRED` |
-| `GET /api/v1/ready` | `get_current_principal` | No | Optional (`SELECT 1`) | `OWNER_DECISION_REQUIRED` |
-| `GET /api/v1/audit/runs` | `require_tenant_principal` | Yes | Yes | `OWNER_DECISION_REQUIRED` (read audit) |
-| `GET /api/v1/audit/runs/{audit_id}` | `require_tenant_principal` | Yes | Yes | `OWNER_DECISION_REQUIRED` (read audit) |
-| `POST /api/v1/audit/input-snapshots` | `require_tenant_principal` | Yes | Yes | `OWNER_DECISION_REQUIRED` (write audit/PIT) |
-| `GET /api/v1/audit/input-snapshots/resolve` | `require_tenant_principal` | Yes | Yes | `OWNER_DECISION_REQUIRED` (read audit/PIT) |
-| `POST /api/v1/audit/churn-states` | `require_tenant_principal` | Yes | Yes | `OWNER_DECISION_REQUIRED` (write churn) |
-| `GET /api/v1/audit/churn-states/latest` | `require_tenant_principal` | Yes | Yes | `OWNER_DECISION_REQUIRED` (read churn) |
-| `POST /api/v1/financial/analyze` | `get_current_principal` | Optional (if DB active) | Optional | `OWNER_DECISION_REQUIRED` (compute) |
-| `POST /api/v1/financial/equity/score` | `get_current_principal` | Optional (if DB active) | Optional | `OWNER_DECISION_REQUIRED` (compute) |
-| `POST /api/v1/financial/health-score` | `get_current_principal` | Optional (if DB active) | Optional | `OWNER_DECISION_REQUIRED` (compute) |
-| `POST /api/v1/liquidation/plan` | `get_current_principal` | Optional (if DB active) | Optional | `OWNER_DECISION_REQUIRED` (compute) |
-| `GET /api/v1/liquidation/calibration-diagnostics` | `get_current_principal` | No | No | `OWNER_DECISION_REQUIRED` (read diagnostics) |
-| `POST /api/v1/portfolio/analyze` | `get_current_principal` | Optional (if DB active) | Optional | `OWNER_DECISION_REQUIRED` (compute) |
-| `POST /api/v1/portfolio/mutual-funds/evaluate` | `get_current_principal` | Optional (if DB active) | Optional | `OWNER_DECISION_REQUIRED` (compute) |
-| `POST /api/v1/portfolio/rebalance-proposal` | `get_current_principal` | Optional (if DB active) | Optional | `OWNER_DECISION_REQUIRED` (proposal-only compute) |
-| `POST /api/v1/portfolio/snapshots` | `require_tenant_principal` | Yes | Yes | `OWNER_DECISION_REQUIRED` (write portfolio) |
-| `GET /api/v1/portfolio/{portfolio_id}/snapshots` | `require_tenant_principal` | Yes | Yes | `OWNER_DECISION_REQUIRED` (read portfolio) |
-| `POST /api/v1/recommendations/gold` | `get_current_principal` | Optional (if DB active) | Optional | `OWNER_DECISION_REQUIRED` (compute) |
-| `POST /api/v1/risk/metrics` | `get_current_principal` | Optional (if DB active) | Optional | `OWNER_DECISION_REQUIRED` (compute) |
-| `POST /api/v1/risk/regime` | `get_current_principal` | Optional (if DB active) | Optional | `OWNER_DECISION_REQUIRED` (compute) |
-| `POST /api/v1/risk/stress` | `get_current_principal` | Optional (if DB active) | Optional | `OWNER_DECISION_REQUIRED` (compute) |
+| `GET /health` | None (infra probe) | No | No | `public` (infra liveness probe) |
+| `GET /ready` | None (infra probe) | No | Optional (`SELECT 1`) | `public` (infra readiness probe) |
+| `GET /api/v1/health` | `get_current_principal` | No | No | `read` |
+| `GET /api/v1/ready` | `get_current_principal` | No | Optional (`SELECT 1`) | `read` |
+| `GET /api/v1/audit/runs` | `require_tenant_principal` | Yes | Yes | `audit-read` |
+| `GET /api/v1/audit/runs/{audit_id}` | `require_tenant_principal` | Yes | Yes | `audit-read` |
+| `POST /api/v1/audit/input-snapshots` | `require_tenant_principal` | Yes | Yes | `write` (`audit-write`) |
+| `GET /api/v1/audit/input-snapshots/resolve` | `require_tenant_principal` | Yes | Yes | `audit-read` |
+| `POST /api/v1/audit/churn-states` | `require_tenant_principal` | Yes | Yes | `write` (`audit-write`) |
+| `GET /api/v1/audit/churn-states/latest` | `require_tenant_principal` | Yes | Yes | `audit-read` |
+| `POST /api/v1/financial/analyze` | `get_current_principal` | Optional (if DB active) | Optional | `read` / `compute` |
+| `POST /api/v1/financial/equity/score` | `get_current_principal` | Optional (if DB active) | Optional | `read` / `compute` |
+| `POST /api/v1/financial/health-score` | `get_current_principal` | Optional (if DB active) | Optional | `read` / `compute` |
+| `POST /api/v1/liquidation/plan` | `get_current_principal` | Optional (if DB active) | Optional | `read` / `compute` |
+| `GET /api/v1/liquidation/calibration-diagnostics` | `get_current_principal` | No | No | `read` / `admin` |
+| `POST /api/v1/portfolio/analyze` | `get_current_principal` | Optional (if DB active) | Optional | `read` / `compute` |
+| `POST /api/v1/portfolio/mutual-funds/evaluate` | `get_current_principal` | Optional (if DB active) | Optional | `read` / `compute` |
+| `POST /api/v1/portfolio/rebalance-proposal` | `get_current_principal` | Optional (if DB active) | Optional | `read` / `compute` (`PROPOSAL_ONLY`) |
+| `POST /api/v1/portfolio/snapshots` | `require_tenant_principal` | Yes | Yes | `write` |
+| `GET /api/v1/portfolio/{portfolio_id}/snapshots` | `require_tenant_principal` | Yes | Yes | `read` |
+| `POST /api/v1/recommendations/gold` | `get_current_principal` | Optional (if DB active) | Optional | `read` / `compute` |
+| `POST /api/v1/risk/metrics` | `get_current_principal` | Optional (if DB active) | Optional | `read` / `compute` |
+| `POST /api/v1/risk/regime` | `get_current_principal` | Optional (if DB active) | Optional | `read` / `compute` |
+| `POST /api/v1/risk/stress` | `get_current_principal` | Optional (if DB active) | Optional | `read` / `compute` |
 
 ---
 
