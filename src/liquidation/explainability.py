@@ -1,6 +1,6 @@
 """Explanation engine for the Smart Liquidation Engine (Spec Section 21A)."""
 
-from typing import Mapping, Sequence
+from typing import Mapping
 
 from src.liquidation.factors import FactorName
 from src.liquidation.scoring import IntelligenceAdjustment

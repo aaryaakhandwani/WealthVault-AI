@@ -289,7 +289,7 @@ def _compute_single_period_efficiency(
 
     # 07.4 Receivables days (credit_sales preferred, else explicitly labelled revenue proxy)
     if check_prev_compat:
-        avg_rec, rec_status, rec_note = _compute_average_denominator(
+        avg_rec, rec_status, _rec_note = _compute_average_denominator(
             bs.trade_receivables,
             prev_bs.trade_receivables if prev_bs is not None else None,
             ctx,
@@ -297,7 +297,6 @@ def _compute_single_period_efficiency(
     else:
         avg_rec = bs.trade_receivables
         rec_status = ValidityStatus.LOW_CONFIDENCE if avg_rec is not None else ValidityStatus.MISSING_INPUT
-        rec_note = None
 
     using_credit_sales = inc.credit_sales is not None
     rec_sales = inc.credit_sales if using_credit_sales else rev
@@ -325,7 +324,7 @@ def _compute_single_period_efficiency(
 
     # 07.5 Payables days (credit_purchases preferred, else explicitly labelled COGS proxy)
     if check_prev_compat:
-        avg_pay, pay_status, pay_note = _compute_average_denominator(
+        avg_pay, pay_status, _pay_note = _compute_average_denominator(
             bs.trade_payables,
             prev_bs.trade_payables if prev_bs is not None else None,
             ctx,
@@ -333,7 +332,6 @@ def _compute_single_period_efficiency(
     else:
         avg_pay = bs.trade_payables
         pay_status = ValidityStatus.LOW_CONFIDENCE if avg_pay is not None else ValidityStatus.MISSING_INPUT
-        pay_note = None
 
     using_credit_purch = inc.credit_purchases is not None
     pay_denom = inc.credit_purchases if using_credit_purch else inc.cost_of_goods_sold

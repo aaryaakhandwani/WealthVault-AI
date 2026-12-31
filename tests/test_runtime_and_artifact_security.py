@@ -224,3 +224,23 @@ def test_gold_artifact_verifier_tamper_traversal_and_symlink_safety(tmp_path: Pa
     sym_manifest = manifest.model_copy(update={"onnx_relative_path": "escape.onnx"})
     with pytest.raises(ArtifactValidationError, match="escapes allowed_base_dir"):
         verify_gold_artifact_bundle(sym_manifest, allowed_base_dir=base_dir, require_onnxruntime=False)
+
+
+def test_create_app_disposes_internal_engine_on_startup_failure(monkeypatch) -> None:
+    import src.main as main_mod
+
+    disposed = {"called": False}
+
+    class _FakeEngine:
+        def dispose(self) -> None:
+            disposed["called"] = True
+
+    monkeypatch.setattr(main_mod, "create_db_engine", lambda *a, **kw: _FakeEngine())
+
+    def _boom(_engine):  # type: ignore[no-untyped-def]
+        raise RuntimeError("session factory init failed")
+
+    monkeypatch.setattr(main_mod, "create_session_factory", _boom)
+    with pytest.raises(RuntimeError, match="session factory init failed"):
+        create_app(settings_override=Settings(DATABASE_URL="sqlite:///:memory:"))
+    assert disposed["called"] is True

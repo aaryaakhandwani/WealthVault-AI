@@ -1,14 +1,13 @@
 """Tests for Phase 2 Smart Liquidation scoring, weights, intelligence, confidence, and explanations."""
 
 from datetime import datetime, timezone
-import math
 
 import pytest
 
 from src.liquidation.enums import AssetClass, AssetType, MarketState
 from src.liquidation.exceptions import LiquidationValidationError
 from src.liquidation.explainability import build_asset_explanation, select_top_contributors
-from src.liquidation.factors import AssetFactors, FactorName, prepare_factors
+from src.liquidation.factors import AssetFactors, FactorName
 from src.liquidation.policies import (
     ConfidenceScorePolicy,
     IntelligenceOverlayPolicy,

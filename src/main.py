@@ -134,29 +134,36 @@ def create_app(
                 if callable(dispose_fn):
                     dispose_fn()
 
-    expose_docs = (
-        settings.ENVIRONMENT != "production"
-        or settings.EXPOSE_API_DOCS_IN_PRODUCTION
-    )
-    app = FastAPI(
-        title=settings.PROJECT_NAME,
-        version=settings.VERSION,
-        debug=settings.DEBUG,
-        openapi_tags=OPENAPI_TAGS,
-        docs_url="/docs" if expose_docs else None,
-        redoc_url="/redoc" if expose_docs else None,
-        openapi_url="/openapi.json" if expose_docs else None,
-        lifespan=lifespan,
-    )
-    app.state.settings = settings
-    app.state.auth_enforcement_mode = settings.AUTH_ENFORCEMENT_MODE
-    app.state.auth_verifier = resolved_verifier
-    app.state.db_engine = resolved_engine
-    app.state.db_session_factory = (
-        create_session_factory(resolved_engine)  # type: ignore[arg-type]
-        if resolved_engine is not None
-        else None
-    )
+    try:
+        expose_docs = (
+            settings.ENVIRONMENT != "production"
+            or settings.EXPOSE_API_DOCS_IN_PRODUCTION
+        )
+        app = FastAPI(
+            title=settings.PROJECT_NAME,
+            version=settings.VERSION,
+            debug=settings.DEBUG,
+            openapi_tags=OPENAPI_TAGS,
+            docs_url="/docs" if expose_docs else None,
+            redoc_url="/redoc" if expose_docs else None,
+            openapi_url="/openapi.json" if expose_docs else None,
+            lifespan=lifespan,
+        )
+        app.state.settings = settings
+        app.state.auth_enforcement_mode = settings.AUTH_ENFORCEMENT_MODE
+        app.state.auth_verifier = resolved_verifier
+        app.state.db_engine = resolved_engine
+        app.state.db_session_factory = (
+            create_session_factory(resolved_engine)  # type: ignore[arg-type]
+            if resolved_engine is not None
+            else None
+        )
+    except Exception:
+        if created_internal_engine and resolved_engine is not None:
+            dispose_fn = getattr(resolved_engine, "dispose", None)
+            if callable(dispose_fn):
+                dispose_fn()
+        raise
 
     if settings.TRUSTED_HOSTS:
         app.add_middleware(
