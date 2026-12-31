@@ -6,7 +6,7 @@ from datetime import date, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
-from src.financial.enums import CompanySectorType, PeriodType, StatementBasis, ValidityStatus
+from src.financial.enums import CompanySectorType, StatementBasis, ValidityStatus
 from src.financial.health_and_risk import (
     aggregate_quarterly_ttm,
     compute_market_risk_beta,
@@ -15,7 +15,6 @@ from src.financial.health_and_risk import (
 from src.financial.health_schemas import (
     DatedPricePoint,
     FinancialHealthLabel,
-    HealthConfidenceLevel,
     MarketBetaInput,
     MetricDirection,
     PeerConfidenceStatus,
@@ -33,7 +32,6 @@ client = TestClient(app)
 def test_compute_market_risk_beta_date_aligned_and_zero_variance_guard() -> None:
     """Section 10.3: Date-aligned OLS Beta = cov/var, NOT_INTERPRETABLE on flat benchmark."""
     start = date(2026, 1, 1)
-    bench = [DatedPricePoint(price_date=start + timedelta(days=i), adjusted_close=100.0 * (1.01 if i % 2 else 0.995) ** (1 + (i % 3))) for i in range(70)]
     # Construct company returns exact 1.5x benchmark returns? Check exact ratio via synthetic 2x price moves:
     b_prices = [100.0]
     c_prices = [100.0]

@@ -389,7 +389,7 @@ def test_csv_ingestion_to_rebalance_and_secured_db_lifespan(tmp_path) -> None:
     from src.core.config import Settings
     from src.core.csv_ingestion import CsvFundamentalFilingProvider, CsvMarketDataProvider
     from src.core.security import AuthenticationRequiredError, AuthPrincipal
-    from src.db import Base, SqlAlchemyUnitOfWork, create_db_engine, create_session_factory
+    from src.db import SqlAlchemyUnitOfWork
     from src.liquidation.enums import AssetClass, AssetType
     from src.main import create_app
     from src.portfolio import (

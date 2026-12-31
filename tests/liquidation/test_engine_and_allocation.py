@@ -15,7 +15,6 @@ from src.liquidation.exceptions import PolicyNotConfiguredError
 from src.liquidation.policies import (
     AlphaBandPolicy,
     ChurnStabilityPolicy,
-    RealEstateStrategyPolicy,
     SafetyAllocationPolicy,
     ShortfallBehavior,
     SingleAssetOverridePolicy,

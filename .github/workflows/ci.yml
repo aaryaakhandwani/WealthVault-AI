@@ -33,6 +33,9 @@ jobs:
           pip install -r requirements-dev.txt
           python -m pip check
 
+      - name: Lint with Ruff
+        run: ruff check src tests alembic
+
       - name: Compile-check source and tests
         run: python -m compileall -q src tests alembic
 
