@@ -19,7 +19,8 @@ from urllib.parse import urlparse
 from alembic.config import Config as AlembicConfig
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 
 from src.core.config import Settings, get_settings
 from src.db.session import check_database_health, create_db_engine
@@ -218,81 +219,147 @@ def run_preflight_checks(
                     detail="DATABASE_URL unset (stateless mode).",
                 )
             )
-    elif check_db:
-        if settings.ENVIRONMENT == "production" and settings.DATABASE_STATEMENT_TIMEOUT_MS == 0:
+    elif settings.DATABASE_URL:
+        try:
+            db_url_obj = make_url(settings.DATABASE_URL)
+        except ArgumentError:
             checks.append(
                 PreflightCheckItem(
-                    name="database_statement_timeout",
-                    status="WARN",
-                    detail="DATABASE_STATEMENT_TIMEOUT_MS is 0 (disabled) in production.",
-                    remediation="Configure a bounded DATABASE_STATEMENT_TIMEOUT_MS (e.g. 30000 ms) unless managed at DB/pooler level.",
+                    name="database_configuration",
+                    status="FAIL",
+                    detail="DATABASE_URL could not be parsed (value redacted).",
+                    remediation="Supply a valid SQLAlchemy PostgreSQL URL (postgresql+psycopg://...).",
                 )
             )
-        engine = create_db_engine(
-            settings.DATABASE_URL,
-            pool_size=settings.DATABASE_POOL_SIZE,
-            max_overflow=settings.DATABASE_MAX_OVERFLOW,
-            pool_recycle=settings.DATABASE_POOL_RECYCLE_SECONDS,
-            pool_timeout=settings.DATABASE_POOL_TIMEOUT_SECONDS,
-            connect_timeout_seconds=settings.DATABASE_CONNECT_TIMEOUT_SECONDS,
-            statement_timeout_ms=settings.DATABASE_STATEMENT_TIMEOUT_MS,
-        )
-        try:
-            ok, err_name = check_database_health(engine)
-            if not ok:
+            db_url_obj = None
+
+        if db_url_obj is not None and settings.ENVIRONMENT == "production":
+            if db_url_obj.get_backend_name() == "postgresql":
+                raw_sslmode = db_url_obj.query.get("sslmode", "")
+                sslmode = (
+                    raw_sslmode if isinstance(raw_sslmode, str) else " ".join(raw_sslmode)
+                ).strip().lower()
+                if sslmode in {"require", "verify-ca", "verify-full"}:
+                    checks.append(
+                        PreflightCheckItem(
+                            name="database_tls",
+                            status="PASS",
+                            detail=f"PostgreSQL sslmode={sslmode}.",
+                        )
+                    )
+                else:
+                    checks.append(
+                        PreflightCheckItem(
+                            name="database_tls",
+                            status="WARN",
+                            detail=(
+                                f"PostgreSQL sslmode is {sslmode or 'unset'!r} in production; "
+                                "encrypted TLS transport is recommended."
+                            ),
+                            remediation="Add sslmode=require or sslmode=verify-full to DATABASE_URL (PRQ-02).",
+                        )
+                    )
+
+            total_pool = settings.DATABASE_POOL_SIZE + settings.DATABASE_MAX_OVERFLOW
+            if settings.DATABASE_CONNECT_TIMEOUT_SECONDS <= 0:
                 checks.append(
                     PreflightCheckItem(
-                        name="database_connectivity",
-                        status="FAIL",
-                        detail=f"Database health probe failed ({err_name}).",
-                        remediation="Verify PostgreSQL host, credentials, network/TLS, and service health.",
+                        name="database_pool_config",
+                        status="WARN",
+                        detail="DATABASE_CONNECT_TIMEOUT_SECONDS is <= 0 in production.",
+                        remediation="Configure a bounded connect timeout (e.g. 10s).",
                     )
                 )
             else:
                 checks.append(
                     PreflightCheckItem(
-                        name="database_connectivity",
+                        name="database_pool_config",
                         status="PASS",
-                        detail="Database SELECT 1 connectivity verified.",
+                        detail=(
+                            f"Pool capacity={total_pool} "
+                            f"(size={settings.DATABASE_POOL_SIZE}, overflow={settings.DATABASE_MAX_OVERFLOW}), "
+                            f"connect_timeout={settings.DATABASE_CONNECT_TIMEOUT_SECONDS}s, "
+                            f"statement_timeout={settings.DATABASE_STATEMENT_TIMEOUT_MS}ms."
+                        ),
                     )
                 )
-                expected_heads = _resolve_alembic_heads(repo_root=repo_root)
-                try:
-                    with engine.connect() as conn:
-                        ctx = MigrationContext.configure(conn)
-                        current_heads = ctx.get_current_heads()
-                except SQLAlchemyError as exc:
+
+            if settings.DATABASE_STATEMENT_TIMEOUT_MS == 0:
+                checks.append(
+                    PreflightCheckItem(
+                        name="database_statement_timeout",
+                        status="WARN",
+                        detail="DATABASE_STATEMENT_TIMEOUT_MS is 0 (disabled) in production.",
+                        remediation="Configure a bounded DATABASE_STATEMENT_TIMEOUT_MS (e.g. 30000 ms) unless managed at DB/pooler level.",
+                    )
+                )
+
+        if check_db and db_url_obj is not None:
+            engine = create_db_engine(
+                settings.DATABASE_URL,
+                pool_size=settings.DATABASE_POOL_SIZE,
+                max_overflow=settings.DATABASE_MAX_OVERFLOW,
+                pool_recycle=settings.DATABASE_POOL_RECYCLE_SECONDS,
+                pool_timeout=settings.DATABASE_POOL_TIMEOUT_SECONDS,
+                connect_timeout_seconds=settings.DATABASE_CONNECT_TIMEOUT_SECONDS,
+                statement_timeout_ms=settings.DATABASE_STATEMENT_TIMEOUT_MS,
+            )
+            try:
+                ok, err_name = check_database_health(engine)
+                if not ok:
                     checks.append(
                         PreflightCheckItem(
-                            name="alembic_migration_head",
+                            name="database_connectivity",
                             status="FAIL",
-                            detail=f"Failed reading alembic_version ({type(exc).__name__}).",
-                            remediation="Run `alembic upgrade head`.",
+                            detail=f"Database health probe failed ({err_name}).",
+                            remediation="Verify PostgreSQL host, credentials, network/TLS, and service health.",
                         )
                     )
                 else:
-                    if set(current_heads) == set(expected_heads) and bool(expected_heads):
-                        checks.append(
-                            PreflightCheckItem(
-                                name="alembic_migration_head",
-                                status="PASS",
-                                detail=f"Database schema at Alembic head {list(current_heads)}.",
-                            )
+                    checks.append(
+                        PreflightCheckItem(
+                            name="database_connectivity",
+                            status="PASS",
+                            detail="Database SELECT 1 connectivity verified.",
                         )
-                    else:
+                    )
+                    expected_heads = _resolve_alembic_heads(repo_root=repo_root)
+                    try:
+                        with engine.connect() as conn:
+                            ctx = MigrationContext.configure(conn)
+                            current_heads = ctx.get_current_heads()
+                    except SQLAlchemyError as exc:
                         checks.append(
                             PreflightCheckItem(
                                 name="alembic_migration_head",
                                 status="FAIL",
-                                detail=(
-                                    f"Database revision mismatch: current={list(current_heads)}, "
-                                    f"expected={list(expected_heads)}."
-                                ),
-                                remediation="Run `alembic upgrade head` prior to starting API workers.",
+                                detail=f"Failed reading alembic_version ({type(exc).__name__}).",
+                                remediation="Run `alembic upgrade head`.",
                             )
                         )
-        finally:
-            engine.dispose()
+                    else:
+                        if set(current_heads) == set(expected_heads) and bool(expected_heads):
+                            checks.append(
+                                PreflightCheckItem(
+                                    name="alembic_migration_head",
+                                    status="PASS",
+                                    detail=f"Database schema at Alembic head {list(current_heads)}.",
+                                )
+                            )
+                        else:
+                            checks.append(
+                                PreflightCheckItem(
+                                    name="alembic_migration_head",
+                                    status="FAIL",
+                                    detail=(
+                                        f"Database revision mismatch: current={list(current_heads)}, "
+                                        f"expected={list(expected_heads)}."
+                                    ),
+                                    remediation="Run `alembic upgrade head` prior to starting API workers.",
+                                )
+                            )
+            finally:
+                engine.dispose()
 
     # 4. PRQ-04 runtime dependency check (read-only)
     if importlib.util.find_spec("onnxruntime") is None:
