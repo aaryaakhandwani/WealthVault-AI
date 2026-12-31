@@ -131,3 +131,18 @@ def test_preflight_oidc_jwks_missing_host_and_gold_onnx_runtime_status() -> None
     assert by_name["oidc_configuration"].status == "FAIL"
     assert "hostname" in by_name["oidc_configuration"].detail
     assert by_name["gold_onnx_runtime"].status in {"PASS", "WARN"}
+
+    s_bad_issuer = Settings(
+        ENVIRONMENT="production",
+        DEBUG=False,
+        AUTH_ENFORCEMENT_MODE="required",
+        OIDC_ISSUER="http://issuer.example",
+        OIDC_AUDIENCE="wealthvault-api",
+        OIDC_JWKS_URL="https://issuer.example/jwks.json",
+        TRUSTED_HOSTS=["api.example.com"],
+        ALLOWED_ORIGINS=["https://app.example.com"],
+    )
+    rep_bad_issuer = run_preflight_checks(s_bad_issuer, check_db=False)
+    issuer_check = next(c for c in rep_bad_issuer.checks if c.name == "oidc_configuration")
+    assert issuer_check.status == "FAIL"
+    assert "OIDC_ISSUER" in issuer_check.detail

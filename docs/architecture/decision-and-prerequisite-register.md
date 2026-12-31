@@ -2,7 +2,7 @@
 
 This register tracks remaining roadmap capabilities that **cannot be responsibly implemented without owner product decisions, external credentials, provisioned infrastructure, historical datasets, or trained model artifacts**, alongside the conservative reversible foundations already shipped. Per project integrity guardrails, speculative schemas, synthetic prices/FX, fake forecasts, or unapproved policy defaults are intentionally avoided.
 
-> **Actionable Owner Sign-Off Checklist:** See [`owner-action-and-decision-packet.md`](./owner-action-and-decision-packet.md) for the full breakdown of (a) completed in-repo code/tests, (b) exact owner policy fields/decisions required, (c) external infrastructure/artifact prerequisites, security implications, and preflight/acceptance criteria for `PRQ-01` through `PRQ-07`.
+> **Actionable Owner Sign-Off Checklist:** See [`owner-action-and-decision-packet.md`](./owner-action-and-decision-packet.md) for the full breakdown of (a) completed in-repo code/tests, (b) exact owner policy fields/decisions required, (c) external infrastructure/artifact prerequisites, security implications, and preflight/acceptance criteria for `PRQ-01` through `PRQ-07`. See [`backend-v1-completion-checklist.md`](./backend-v1-completion-checklist.md) for the backend V1 completion baseline, 24-endpoint RBAC matrix, Gold ONNX activation steps, and branch/T3 reconciliation notes.
 
 ---
 

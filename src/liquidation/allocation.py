@@ -383,8 +383,6 @@ def allocate_liquidation(
         c.asset.asset_id: c.asset.current_value * c.alpha_fraction
         for c in sorted_candidates
     }
-    if safety_policy.shortfall_behavior is ShortfallBehavior.AUTO_RELAX_ALPHA:
-        pass
 
     sell_amounts: dict[str, float] = {c.asset.asset_id: 0.0 for c in sorted_candidates}
     remaining = target_amount
