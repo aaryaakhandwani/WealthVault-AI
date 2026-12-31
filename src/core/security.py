@@ -313,7 +313,20 @@ async def get_current_principal(
 
 
 def require_scopes(*required_scopes: str) -> Callable[..., AuthPrincipal]:
-    """Dependency factory requiring all named scopes when auth is enforced."""
+    """Dependency factory requiring all named scopes when auth is enforced or active."""
+    cleaned_scopes: list[str] = []
+    for raw in required_scopes:
+        if not isinstance(raw, str):
+            raise ValueError("required_scopes entries must be non-empty strings.")
+        cleaned = raw.strip()
+        if not cleaned or _has_control_chars(cleaned) or any(ch.isspace() for ch in cleaned):
+            raise ValueError(
+                f"Invalid scope name {raw!r}: must be non-empty with no whitespace or control characters."
+            )
+        if cleaned not in cleaned_scopes:
+            cleaned_scopes.append(cleaned)
+    if not cleaned_scopes:
+        raise ValueError("require_scopes requires at least one non-empty scope name.")
 
     async def _dependency(
         request: Request,
@@ -322,7 +335,7 @@ def require_scopes(*required_scopes: str) -> Callable[..., AuthPrincipal]:
         mode: str = getattr(request.app.state, "auth_enforcement_mode", "disabled")
         if mode != "required" and not principal.is_authenticated:
             return principal
-        missing = [s for s in required_scopes if not principal.has_scope(s)]
+        missing = [s for s in cleaned_scopes if not principal.has_scope(s)]
         if missing:
             raise HTTPException(
                 status_code=403,

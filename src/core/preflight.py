@@ -93,13 +93,25 @@ def run_preflight_checks(
                     remediation="Set OIDC_ISSUER, OIDC_AUDIENCE, and HTTPS OIDC_JWKS_URL (PRQ-01).",
                 )
             )
-        elif not urlparse(settings.OIDC_JWKS_URL or "").netloc:
+        elif not urlparse(settings.OIDC_JWKS_URL or "").hostname:
             checks.append(
                 PreflightCheckItem(
                     name="oidc_configuration",
                     status="FAIL",
                     detail="OIDC_JWKS_URL is missing a valid HTTPS hostname.",
                     remediation="Provide a full HTTPS JWKS URL including host (PRQ-01).",
+                )
+            )
+        elif (
+            urlparse(settings.OIDC_ISSUER or "").scheme.lower() != "https"
+            or not urlparse(settings.OIDC_ISSUER or "").hostname
+        ):
+            checks.append(
+                PreflightCheckItem(
+                    name="oidc_configuration",
+                    status="FAIL",
+                    detail="OIDC_ISSUER must be a valid https:// URL with a hostname in production.",
+                    remediation="Provide a full HTTPS OIDC_ISSUER URL including host (PRQ-01).",
                 )
             )
         else:
